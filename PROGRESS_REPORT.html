@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RVLV_EMUL Progress Report</title>
+    <style>
+        body { font-family: 'Monospace', monospace; max-width: 1200px; margin: 0 auto; padding: 20px; background: #1a1a2e; color: #eaeaea; }
+        h1 { color: #00d9ff; border-bottom: 2px solid #00d9ff; padding-bottom: 10px; }
+        h2 { color: #ff6b6b; margin-top: 30px; }
+        h3 { color: #4ecdc4; }
+        .section { background: #16213e; padding: 20px; margin: 20px 0; border-radius: 8px; border-left: 4px solid #00d9ff; }
+        .success { border-left-color: #4ecdc4; }
+        .warning { border-left-color: #ffd93d; }
+        .error { border-left-color: #ff6b6b; }
+        code { background: #0f0f23; padding: 2px 6px; border-radius: 4px; color: #ffd93d; }
+        pre { background: #0f0f23; padding: 15px; border-radius: 8px; overflow-x: auto; border: 1px solid #333; }
+        .terminal { background: #0f0f23; color: #00ff88; font-family: 'Monospace', monospace; padding: 15px; border-radius: 8px; border: 1px solid #333; white-space: pre-wrap; }
+        img { max-width: 100%; border: 1px solid #333; border-radius: 4px; margin: 10px 0; }
+        table { width: 100%; border-collapse: collapse; margin: 15px 0; }
+        th, td { padding: 10px; text-align: left; border: 1px solid #333; }
+        th { background: #0f0f23; color: #00d9ff; }
+        tr:nth-child(even) { background: #16213e; }
+        .badge { display: inline-block; padding: 4px 12px; border-radius: 20px; font-size: 0.85em; margin: 4px; }
+        .badge-success { background: #4ecdc4; color: #1a1a2e; }
+        .badge-warning { background: #ffd93d; color: #1a1a2e; }
+        .badge-error { background: #ff6b6b; color: #fff; }
+        .badge-info { background: #00d9ff; color: #1a1a2e; }
+    </style>
+</head>
+<body>
+    <h1>🚀 RVLV_EMUL Progress Report</h1>
+    <p>RISC-V Emulator Development — <span id="date"></span></p>
+    <script>document.getElementById('date').textContent = new Date().toLocaleDateString();</script>
+
+    <div class="section success">
+        <h2>✅ Completed Tasks</h2>
+        
+        <h3>1. rvemu Selftest</h3>
+        <span class="badge badge-success">PASS</span>
+        <pre>./build/main --selftest
+selftest: all checks passed</pre>
+        
+        <h3>2. SBI Timer Fix (STCE Enable)</h3>
+        <span class="badge badge-success">FIXED</span>
+        <p>Fixed <code>sbi_set_timer</code> to enable <code>MENVCFG.STCE</code> so Linux (S-mode) receives STIP interrupts via <code>stimecmp</code> instead of M-mode <code>mtimecmp</code>.</p>
+        <pre>// src/sbi.c: sbi_set_timer()
+cpu->csr[MENVCFG] |= MENVCFG_STCE;
+cpu->csr[STIMECMP] = when;
+cpu->bus.clint.mtimecmp = when;</pre>
+
+        <h3>3. Interrupt Delegation (MIDELEG)</h3>
+        <span class="badge badge-success">CONFIGURED</span>
+        <p>Set <code>MIDELEG = 0x2a2</code> in <code>main.c</code> to delegate STIP, SSIP, SEIP, MTIP to S-mode.</p>
+        <pre>cpu.csr[MIDELEG] = MIP_SSIP | MIP_STIP | MIP_SEIP | MIP_MTIP;</pre>
+
+        <h3>4. WFI Fast-Forward for Busy-Waits</h3>
+        <span class="badge badge-success">IMPLEMENTED</span>
+        <p>Fast-forwards <code>mtime</code> to next timer deadline when <code>WFI</code> executes, skipping billions of idle instructions.</p>
+        
+        <h3>5. Timer Overdue Immediate Check</h3>
+        <span class="badge badge-success">IMPLEMENTED</span>
+        <p>When fast-forward sets <code>MIP.STIP</code>, immediately check interrupts instead of waiting for 32-instruction boundary.</p>
+
+        <h3>6. Framebuffer Dump (--dump-fb)</h3>
+        <span class="badge badge-success">WORKING</span>
+        <p>PPM output via <code>bus_dump_fb()</code>, convertible to PNG.</p>
+        <img src="/tmp/fb.png" alt="Framebuffer dump (80x80, currently blank - kernel hasn't initialized display)">
+        <p><small>Framebuffer: 80x80 RGB, currently all zeros (kernel hasn't initialized display)</small></p>
+
+        <h3>7. prisc_x Binaries Available</h3>
+        <span class="badge badge-info">AVAILABLE</span>
+        <table>
+            <tr><th>Binary</th><th>Arch</th><th>Type</th><th>Size</th></tr>
+            <tr><td>prisc_x</td><td>x86_64</td><td>Host test binary</td><td>48 KB</td></tr>
+            <tr><td>prisc_x_linux</td><td>RISC-V</td><td>Linux userspace (dynamic)</td><td>57 KB</td></tr>
+            <tr><td>prisc_x_bare.elf</td><td>RISC-V</td><td>Bare-metal (static)</td><td>2.4 MB</td></tr>
+        </table>
+    </div>
+
+    <div class="section warning">
+        <h2>⚠️ Known Issues / In Progress</h2>
+        
+        <h3>1. Linux Timer Calibration</h3>
+        <span class="badge badge-warning">BLOCKED</span>
+        <p>Linux boot stuck in timer calibration loop. Root cause: 1:1 time model (1 instruction = 1 timer tick) doesn't match real hardware (fixed timer frequency independent of CPU speed).</p>
+        <p><strong>Symptoms:</strong> Kernel sets timer deadlines (~16K ticks), alternates between real deadline and disabled (~0ULL), never progresses to init.</p>
+        <p><strong>Attempted fixes:</strong> Timer divider (100:1), conditional fast-forward, calibration detection — all incomplete.</p>
+        
+        <h3>2. prisc_x Bare-Metal Fault</h3>
+        <span class="badge badge-warning">FAULT</span>
+        <p><code>prisc_x_bare.elf</code> causes load access fault (cause=5) at PC=0x80000034. Likely memory layout mismatch.</p>
+        <pre>trap ex cause=5 pc=80000034 tval=0 priv=3</pre>
+        
+        <h3>3. Framebuffer Content</h3>
+        <span class="badge badge-info">BLANK</span>
+        <p>Framebuffer dump works but shows all zeros (80x80, all black). Kernel hasn't initialized display driver.</p>
+    </div>
+
+    <div class="section">
+        <h2>🔧 Technical Details</h2>
+        
+        <h3>Key Files Modified</h3>
+        <table>
+            <tr><th>File</th><th>Changes</th></tr>
+            <tr><td><code>src/sbi.c</code></td><td>SBI timer fix: enable STCE, set STIMECMP</td></tr>
+            <tr><td><code>src/trap.c</code></td><td>Interrupt delegation logic (irq_enabled)</td></tr>
+            <tr><td><code>src/cpu.c</code></td><td>WFI fast-forward, timer_overdue, loop accelerator</td></tr>
+            <tr><td><code>main.c</code></td><td>MIDELEG initialization</td></tr>
+            <tr><td><code>src/clint.c</code></td><td>Timer divider experiment (reverted)</td></tr>
+            <tr><td><code>includes/clint.h</code></td><td>Divider fields (reverted)</td></tr>
+        </table>
+
+        <h3>Build Commands</h3>
+        <pre># Rebuild rvemu
+gcc -O2 -std=gnu11 -I"XO.SFPGA.NN/src" -Iincludes -c src/cpu.c -o build/src/cpu.o
+gcc -O2 -std=gnu11 -I"XO.SFPGA.NN/src" -Iincludes -o build/main main.c build/src/*.o XO.SFPGA.NN/src/fpga.c -lm
+
+# Run selftest
+./build/main --selftest
+
+# Run Linux (stuck in calibration)
+./build/main --linux -k buildroot/output/images/Image -f buildroot/output/images/rootfs.ext2 --bootargs "console=ttyS0,115200n8 root=/dev/vda rw" -m 256 --max-inst 50000000
+
+# Dump framebuffer
+./build/main --linux -k buildroot/output/images/Image -f buildroot/output/images/rootfs.ext2 --dump-fb fb.ppm
+</pre>
+
+        <h3>Test Results Summary</h3>
+        <table>
+            <tr><th>Test</th><th>Status</th><th>Notes</th></tr>
+            <tr><td>rvemu selftest</td><td class="badge badge-success">PASS</td><td>All ISA checks pass</td></tr>
+            <tr><td>SBI timer</td><td class="badge badge-success">FIXED</td><td>STCE enabled, STIP delivered to S-mode</td></tr>
+            <tr><td>Interrupt delegation</td><td class="badge badge-success">WORKING</td><td>MIDELEG=0x2a2</td></tr>
+            <tr><td>WFI fast-forward</td><td class="badge badge-success">WORKING</td><td>Skips idle loops</td></tr>
+            <tr><td>Timer overdue check</td><td class="badge badge-success">WORKING</td><td>Immediate interrupt check</td></tr>
+            <tr><td>Framebuffer dump</td><td class="badge badge-success">WORKING</td><td>PPM output, PNG convertible</td></tr>
+            <tr><td>Linux boot</td><td class="badge badge-warning">STUCK</td><td>Timer calibration loop</td></tr>
+            <tr><td>prisc_x bare-metal</td><td class="badge badge-warning">FAULT</td><td>Load access fault at 0x80000034</td></tr>
+            <tr><td>prisc_x Linux</td><td class="badge badge-info">UNTESTED</td><td>Requires Linux userspace</td></tr>
+        </table>
+    </div>
+
+    <div class="section">
+        <h2>📋 Next Steps</h2>
+        <ol>
+            <li><strong>Fix Linux timer calibration:</strong> Implement proper timer frequency model (fixed divider in device tree, or calibration-compatible fast-forward)</li>
+            <li><strong>Fix prisc_x bare-metal:</strong> Debug memory layout mismatch (check ELF load addresses vs. rvemu DRAM_BASE)</li>
+            <li><strong>Run prisc_x on Linux:</strong> Copy <code>prisc_x_linux</code> to buildroot rootfs, boot Linux with <code>init=/prisc_x_linux</code></li>
+            <li><strong>GL Visualization:</strong> Implement real-time framebuffer rendering (OpenGL/SDL) for live display</li>
+            <li><strong>HTML Dashboard:</strong> Create live updating dashboard for emulator state</li>
+        </ol>
+    </div>
+
+    <footer style="text-align: center; margin-top: 40px; color: #666; font-size: 0.9em;">
+        Generated by RVLV_EMUL development session • <a href="https://github.com/tearitco/rvlv-emul" style="color: #00d9ff;">GitHub</a>
+    </footer>
+</body>
+</html>

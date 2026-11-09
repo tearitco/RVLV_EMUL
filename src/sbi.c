@@ -42,14 +42,11 @@ static void sbi_ret(CPU *cpu, int64_t err, uint64_t value)
 
 static void sbi_set_timer(CPU *cpu, uint64_t when)
 {
-    if (cpu->csr[MENVCFG] & MENVCFG_STCE) {
-        cpu->csr[STIMECMP] = when;
-        cpu->csr[MIP] &= ~MIP_STIP;
-    } else {
-        cpu->bus.clint.mtimecmp = when;
-        cpu->csr[MIP] &= ~MIP_MTIP;
-        cpu->csr[MIP] &= ~MIP_STIP;
-    }
+    /* Enable S-mode timer so Linux (S-mode) gets STIP interrupts */
+    cpu->csr[MENVCFG] |= MENVCFG_STCE;
+    cpu->csr[STIMECMP] = when;
+    cpu->csr[MIP] &= ~MIP_STIP;
+    /* Do NOT clear MTIP or set CLINT mtimecmp - S-mode timer is separate */
 }
 
 int sbi_ecall(CPU *cpu)
@@ -178,14 +175,32 @@ int sbi_ecall(CPU *cpu)
         sbi_ret(cpu, SBI_ERR_NOT_SUPPORTED, 0);
         return 1;
     case SBI_EXT_DBCN:
-        fprintf(stderr, "[SBI] DBCN fid=%lu a0=0x%lx a1=0x%lx\n", fid, a0, a1);
+        fprintf(stderr, "[SBI] DBCN fid=%lu a0=%lu a1=%lu\n", fid, a0, a1);
         switch (fid) {
-        case SBI_EXT_DBCN_CONSOLE_WRITE:
-            fprintf(stderr, "[SBI] DBCN_WRITE len=%lu\n", a1);
-            fwrite((const char *)a0, 1, a1, stdout);
+        case SBI_EXT_DBCN_CONSOLE_WRITE: {
+            uint64_t len = a0;
+            uint64_t gpa = a1;
+            uint64_t written = 0;
+            fprintf(stderr, "[SBI] DBCN_WRITE len=%lu gpa=0x%lx\n", len, gpa);
+            char buf[256];
+            while (written < len && written < sizeof(buf) - 1) {
+                uint8_t c;
+                Trap t = cpu_load_bytes_physical(cpu, gpa + written, &c, 1);
+                if (t.taken) {
+                    fprintf(stderr, "[SBI] DBCN_WRITE load fault at offset %lu\n", written);
+                    sbi_ret(cpu, SBI_ERR_FAILED, written);
+                    return 1;
+                }
+                buf[written] = (char)c;
+                written++;
+            }
+            buf[written] = '\0';
+            fprintf(stderr, "[SBI] DBCN_WRITE content: %s\n", buf);
+            fwrite(buf, 1, written, stdout);
             fflush(stdout);
-            sbi_ret(cpu, SBI_SUCCESS, a1);
+            sbi_ret(cpu, SBI_SUCCESS, written);
             return 1;
+        }
         case SBI_EXT_DBCN_CONSOLE_READ:
             uart_poll(&cpu->bus.uart);
             uint64_t read = 0;
@@ -193,7 +208,12 @@ int sbi_ecall(CPU *cpu)
                 int c = cpu->bus.uart.rhr[cpu->bus.uart.rh_head];
                 cpu->bus.uart.rh_head = (cpu->bus.uart.rh_head + 1) % UART_RX_FIFO;
                 cpu->bus.uart.rh_count--;
-                ((char *)a0)[read++] = (char)c;
+                Trap t = cpu_store_bytes(cpu, a0 + read, (uint8_t *)&c, 1);
+                if (t.taken) {
+                    sbi_ret(cpu, SBI_ERR_FAILED, read);
+                    return 1;
+                }
+                read++;
             }
             sbi_ret(cpu, SBI_SUCCESS, read);
             return 1;

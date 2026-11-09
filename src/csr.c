@@ -2,6 +2,7 @@
 #include "cpu.h"
 
 #include <string.h>
+#include <stdio.h>
 
 static uint64_t mstatus_legal(uint64_t v)
 {
@@ -30,7 +31,7 @@ uint64_t csr_read_raw(const CPU *cpu, uint32_t addr)
     case SIP:
         return cpu->csr[MIP] & cpu->csr[MIDELEG];
     case TIME:
-        return cpu->bus.clint.mtime;
+        return cpu->instret;
     case CYCLE:
     case MCYCLE:
         return cpu->instret;
@@ -53,10 +54,17 @@ uint64_t csr_read_raw(const CPU *cpu, uint32_t addr)
 void csr_write_raw(CPU *cpu, uint32_t addr, uint64_t value)
 {
     switch (addr) {
-    case SSTATUS:
+    case SSTATUS: {
+        uint64_t old = cpu->csr[MSTATUS];
         cpu->csr[MSTATUS] = mstatus_legal((cpu->csr[MSTATUS] & ~SSTATUS_MASK) |
                                           (value & SSTATUS_MASK));
+        if ((old ^ cpu->csr[MSTATUS]) & MSTATUS_SIE)
+            fprintf(stderr, "[CSR] SIE %s -> %d priv=%d mstatus=%lx\n",
+                    (old & MSTATUS_SIE) ? "on" : "off",
+                    (cpu->csr[MSTATUS] & MSTATUS_SIE) ? 1 : 0,
+                    cpu->priv, cpu->csr[MSTATUS]);
         break;
+    }
     case MSTATUS:
         cpu->csr[MSTATUS] = mstatus_legal(value);
         break;

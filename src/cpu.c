@@ -20,29 +20,6 @@ static uint64_t sext(uint64_t v, int bits)
     return (v ^ m) - m;
 }
 
-static uint32_t rd_f(uint32_t i) { return (i >> 7) & 0x1f; }
-static uint32_t rs1_f(uint32_t i) { return (i >> 15) & 0x1f; }
-static uint32_t rs2_f(uint32_t i) { return (i >> 20) & 0x1f; }
-static uint32_t f3(uint32_t i) { return (i >> 12) & 7; }
-static uint32_t f7(uint32_t i) { return (i >> 25) & 0x7f; }
-
-static int64_t imm_i(uint32_t i) { return (int64_t)(int32_t)i >> 20; }
-static int64_t imm_s(uint32_t i)
-{
-    return ((int64_t)(int32_t)(i & 0xfe000000) >> 20) | ((i >> 7) & 0x1f);
-}
-static int64_t imm_b(uint32_t i)
-{
-    return ((int64_t)(int32_t)(i & 0x80000000) >> 19) | ((i & 0x80) << 4) |
-           ((i >> 20) & 0x7e0) | ((i >> 7) & 0x1e);
-}
-static int64_t imm_u(uint32_t i) { return (int64_t)(int32_t)(i & 0xfffff000); }
-static int64_t imm_j(uint32_t i)
-{
-    return ((int64_t)(int32_t)(i & 0x80000000) >> 11) | (i & 0xff000) |
-           ((i >> 9) & 0x800) | ((i >> 20) & 0x7fe);
-}
-
 static uint32_t rvc_r(uint32_t r) { return r + 8; }
 
 static uint32_t enc_i(uint32_t op, uint32_t funct3, uint32_t rd, uint32_t rs1, int32_t imm)
@@ -353,6 +330,10 @@ int cpu_init(CPU *cpu, uint64_t dram_size, const char *disk_path, int virtio_leg
         return -1;
     cpu->virtio_legacy = virtio_legacy;
     cpu_reset(cpu);
+    cpu->jit = jit_runtime_create(cpu);
+    if (!cpu->jit) {
+        fprintf(stderr, "[JIT] warning: failed to create jit runtime\n");
+    }
     return 0;
 }
 
@@ -360,6 +341,8 @@ void cpu_destroy(CPU *cpu)
 {
     if (!cpu)
         return;
+    if (cpu->jit)
+        jit_runtime_destroy(cpu->jit);
     bus_free(&cpu->bus);
 }
 
@@ -1059,6 +1042,7 @@ int cpu_step(CPU *cpu)
 {
     cpu->regs[0] = 0;
     cpu->irq_div++;
+    int timer_overdue = 0;
     if ((cpu->irq_div & 31ull) == 0) {
         /* Fast path: skip interrupt check when nothing is globally enabled */
         uint64_t mie = cpu->csr[MIE];
@@ -1072,11 +1056,57 @@ int cpu_step(CPU *cpu)
             }
         }
     } else {
+        clint_tick(&cpu->bus.clint, 1);
         if (cpu->bus.clint.mtime >= cpu->bus.clint.mtimecmp)
             cpu->csr[MIP] |= MIP_MTIP;
         if ((cpu->csr[MENVCFG] & MENVCFG_STCE) &&
             cpu->bus.clint.mtime >= cpu->csr[STIMECMP])
             cpu->csr[MIP] |= MIP_STIP;
+        /* Fast-forward mtime to the next timer target for non-calibration
+         * deadlines (> 100000 ticks). Calibration uses short deadlines that
+         * would be broken by fast-forwarding. Only fast-forward when SIE
+         * is enabled and cooldown has expired. */
+        static int ff_cooldown = 0;
+        static int ff_dbg = 0;
+        if (ff_cooldown > 0) {
+            ff_cooldown--;
+        } else if ((cpu->csr[MENVCFG] & MENVCFG_STCE) &&
+            (cpu->csr[MIDELEG] & MIP_STIP) &&
+            (cpu->csr[MIE] & MIP_STIP) &&
+            (cpu->csr[MIP] & MIP_STIP) == 0 &&
+            (cpu->csr[MSTATUS] & MSTATUS_SIE) &&
+            cpu->csr[STIMECMP] != ~0ULL &&
+            cpu->csr[STIMECMP] - cpu->bus.clint.mtime > 100000) {
+            uint64_t before = cpu->bus.clint.mtime;
+            clint_tick(&cpu->bus.clint, cpu->csr[STIMECMP] - cpu->bus.clint.mtime);
+            cpu->csr[MIP] |= MIP_STIP;
+            ff_cooldown = 10000;
+            static int ff_count = 0;
+            if (++ff_count <= 5)
+                fprintf(stderr, "[FF] mtime %lu -> %lu stimecmp=%lu priv=%d\n",
+                        before, cpu->bus.clint.mtime, cpu->csr[STIMECMP], cpu->priv);
+        }
+        if (++ff_dbg % 1000000 == 0)
+            fprintf(stderr, "[FFDBG] menvcfg=%lx mideleg=%lx mie=%lx mip=%lx sie=%d stimecmp=%lx mtime=%lx diff=%lx cooldown=%d\n",
+                    cpu->csr[MENVCFG], cpu->csr[MIDELEG], cpu->csr[MIE], cpu->csr[MIP],
+                    (int)((cpu->csr[MSTATUS] >> 1) & 1),
+                    cpu->csr[STIMECMP], cpu->bus.clint.mtime,
+                    cpu->csr[STIMECMP] - cpu->bus.clint.mtime,
+                    ff_cooldown);
+        /* If a delegated timer just fired, check interrupts immediately.
+         * irq_enabled() will handle SIE gating properly. */
+        if ((cpu->csr[MIP] & MIP_STIP) &&
+            (cpu->csr[MIDELEG] & MIP_STIP) &&
+            (cpu->csr[MIE] & MIP_STIP))
+            timer_overdue = 1;
+    }
+    if (timer_overdue) {
+        Trap irq = check_interrupts(cpu, false);
+        if (irq.taken) {
+            take_trap(cpu, irq);
+            cpu->regs[0] = 0;
+            return 0;
+        }
     }
 
     /* Loop accelerator: detect tight loops (recent PCs cycling within a small
@@ -1097,12 +1127,19 @@ int cpu_step(CPU *cpu)
             if (cpu->loop_count > 64ull) {
                 uint64_t now = cpu->bus.clint.mtime;
                 uint64_t target = ~0ull;
-                if ((cpu->csr[MIE] & MIP_MTIP) != 0)
-                    target = cpu->bus.clint.mtimecmp;
                 if ((cpu->csr[MENVCFG] & MENVCFG_STCE) != 0 &&
                     (cpu->csr[MIE] & MIP_STIP) != 0 &&
+                    (cpu->csr[MIDELEG] & MIP_STIP) != 0 &&
+                    cpu->csr[STIMECMP] != ~0ULL &&
+                    cpu->csr[STIMECMP] - now > 100000 &&
                     cpu->csr[STIMECMP] < target)
                     target = cpu->csr[STIMECMP];
+                if ((cpu->csr[MIE] & MIP_MTIP) != 0 &&
+                    (cpu->csr[MIDELEG] & MIP_MTIP) == 0 &&
+                    (cpu->csr[MSTATUS] & MSTATUS_MIE) != 0 &&
+                    cpu->bus.clint.mtimecmp - now > 100000 &&
+                    cpu->bus.clint.mtimecmp < target)
+                    target = cpu->bus.clint.mtimecmp;
                 if (target != ~0ull && target > now)
                     clint_tick(&cpu->bus.clint, target - now);
                 else
@@ -1123,12 +1160,18 @@ int cpu_step(CPU *cpu)
     if (cpu->wfi) {
         uint64_t target = ~0ull;
         int have_timer = 0;
-        if ((cpu->csr[MIE] & MIP_MTIP) != 0) {
+        int mtip_on = (cpu->csr[MIE] & MIP_MTIP) != 0 &&
+                      (cpu->csr[MIDELEG] & MIP_MTIP) == 0 &&
+                      (cpu->csr[MSTATUS] & MSTATUS_MIE) != 0;
+        int stip_on = (cpu->csr[MENVCFG] & MENVCFG_STCE) != 0 &&
+                      (cpu->csr[MIE] & MIP_STIP) != 0 &&
+                      (cpu->csr[MIDELEG] & MIP_STIP) != 0 &&
+                      (cpu->csr[MSTATUS] & MSTATUS_SIE) != 0;
+        if (mtip_on) {
             target = cpu->bus.clint.mtimecmp;
             have_timer = 1;
         }
-        if ((cpu->csr[MENVCFG] & MENVCFG_STCE) != 0 && (cpu->csr[MIE] & MIP_STIP) != 0 &&
-            cpu->csr[STIMECMP] < target) {
+        if (stip_on && cpu->csr[STIMECMP] < target) {
             target = cpu->csr[STIMECMP];
             have_timer = 1;
         }
@@ -1136,6 +1179,11 @@ int cpu_step(CPU *cpu)
             clint_tick(&cpu->bus.clint, target - cpu->bus.clint.mtime);
         else
             clint_tick(&cpu->bus.clint, 1024);
+        if (cpu->bus.clint.mtime >= cpu->bus.clint.mtimecmp)
+            cpu->csr[MIP] |= MIP_MTIP;
+        if ((cpu->csr[MENVCFG] & MENVCFG_STCE) &&
+            cpu->bus.clint.mtime >= cpu->csr[STIMECMP])
+            cpu->csr[MIP] |= MIP_STIP;
         uart_poll(&cpu->bus.uart);
         Trap wake = check_interrupts(cpu, true);
         if (wake.taken) {
@@ -1144,6 +1192,13 @@ int cpu_step(CPU *cpu)
         }
         cpu->regs[0] = 0;
         return 0;
+    }
+    /* JIT dispatch: try to execute compiled code if JIT is enabled */
+    if (cpu->jit && cpu->jit->enabled) {
+        int jit_rc = jit_step(cpu);
+        if (jit_rc == 0)
+            return 0;
+        /* JIT declined (miss or exit), fall through to interpreter */
     }
     uint32_t inst;
     int ilen = 4;
@@ -1177,8 +1232,14 @@ int cpu_step(CPU *cpu)
             if (cpu->regs[cur_rs1] % (uint64_t)decrement == 0) {
                 uint64_t iterations = cpu->regs[cur_rs1] / (uint64_t)decrement;
                 if (iterations > 1) {
+                    uint64_t dt = iterations * 2;
                     cpu->pc = inst_pc + 4;       /* fall through */
-                    clint_tick(&cpu->bus.clint, iterations * 2);
+                    clint_tick(&cpu->bus.clint, dt);
+                    if (cpu->bus.clint.mtime >= cpu->bus.clint.mtimecmp)
+                        cpu->csr[MIP] |= MIP_MTIP;
+                    if ((cpu->csr[MENVCFG] & MENVCFG_STCE) &&
+                        cpu->bus.clint.mtime >= cpu->csr[STIMECMP])
+                        cpu->csr[MIP] |= MIP_STIP;
                     cpu->regs[cur_rs1] = 0;
                     cpu->instret += iterations * 2;
                     cpu->regs[0] = 0;
@@ -1192,7 +1253,6 @@ int cpu_step(CPU *cpu)
     t = cpu_execute(cpu, inst, ilen);
     cpu->regs[0] = 0;
     cpu->instret++;
-    clint_tick(&cpu->bus.clint, 1);
     cpu->prev_inst = inst;
     cpu->prev_pc = inst_pc;
     if (cpu->bus.test_exit) {
@@ -1239,6 +1299,23 @@ Trap cpu_load_bytes(CPU *cpu, uint64_t addr, void *buf, uint64_t len) {
         }
         dst += chunk;
         addr += chunk;
+        len -= chunk;
+    }
+    return trap_none();
+}
+
+Trap cpu_load_bytes_physical(CPU *cpu, uint64_t pa, void *buf, uint64_t len) {
+    uint8_t *dst = (uint8_t*)buf;
+    while (len > 0) {
+        uint64_t chunk = valid_chunk(len);
+        uint64_t val;
+        Trap t = cpu_load_physical(cpu, pa, chunk * 8, &val);
+        if (t.taken) return t;
+        for (uint64_t i = 0; i < chunk; i++) {
+            dst[i] = (val >> (i * 8)) & 0xFF;
+        }
+        dst += chunk;
+        pa += chunk;
         len -= chunk;
     }
     return trap_none();

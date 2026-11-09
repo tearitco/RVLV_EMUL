@@ -193,7 +193,7 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
         goto fail;
     if (prop_u32(&f, "#size-cells", 0) < 0)
         goto fail;
-    if (prop_u32(&f, "timebase-frequency", 10000000) < 0)
+    if (prop_u32(&f, "timebase-frequency", 100000000) < 0)
         goto fail;
     if (node_begin(&f, "cpu@0") < 0)
         goto fail;
@@ -247,6 +247,8 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
         goto fail;
     uint32_t clint_reg[4] = { 0, 0x2000000, 0, 0x10000 };
     if (prop_u32s(&f, "reg", clint_reg, 4) < 0)
+        goto fail;
+    if (prop_u32(&f, "clock-frequency", 100000000) < 0)
         goto fail;
     uint32_t clint_irq[4] = { intc_ph, 3, intc_ph, 7 };
     if (prop_u32s(&f, "interrupts-extended", clint_irq, 4) < 0)

@@ -44,6 +44,7 @@ int main(int argc, char **argv)
     int virtio_legacy = 0;
     int dump = 0;
     int trace_trap = 0;
+    int jit_enabled = 0;
     const char *fb_dump_path = NULL;
     uint64_t mem_mib = DEFAULT_DRAM_MIB;
     uint64_t max_inst = 0;
@@ -79,8 +80,10 @@ int main(int argc, char **argv)
             mem_mib = strtoull(argv[++i], NULL, 0);
         }         else if (eq(argv[i], "--max-inst") && i + 1 < argc)
             max_inst = strtoull(argv[++i], NULL, 0);
-        else if ((eq(argv[i], "--dump-fb") && i + 1 < argc))
+        else if (eq(argv[i], "--dump-fb") && i + 1 < argc)
             fb_dump_path = argv[++i];
+        else if (eq(argv[i], "--jit"))
+            jit_enabled = 1;
         else if (argv[i][0] != '-' && !kernel)
             kernel = argv[i];
         else {
@@ -106,6 +109,8 @@ int main(int argc, char **argv)
     }
     cpu.dump = dump;
     cpu.trace_trap = trace_trap;
+    if (jit_enabled && cpu.jit)
+        jit_runtime_enable(cpu.jit);
 
     uint64_t entry = DRAM_BASE;
     uint64_t ksize = 0;
