@@ -177,6 +177,13 @@ int main(int argc, char **argv)
             cpu_destroy(&cpu);
             return 1;
         }
+        fprintf(stderr, "[MAIN] DTB generated at 0x%lx, size=%lu\n", dtb_addr, dtsz);
+        FILE *f = fopen("/tmp/generated.dtb", "wb");
+        if (f) {
+            fwrite(cpu.bus.dram.mem + (dtb_addr - DRAM_BASE), 1, dtsz, f);
+            fclose(f);
+            fprintf(stderr, "[MAIN] DTB dumped to /tmp/generated.dtb\n");
+        }
     }
 
     cpu.pc = entry;
@@ -187,7 +194,7 @@ int main(int argc, char **argv)
     if (linux_boot && !bios) {
         cpu.priv = PRIV_S;
         cpu.sbi = 1;
-        cpu.csr[MSTATUS] = (2ULL << 32) | (2ULL << 34) | MSTATUS_FS_INITIAL | MSTATUS_SPIE;
+        cpu.csr[MSTATUS] = (2ULL << 32) | (2ULL << 34) | MSTATUS_FS_INITIAL | MSTATUS_SPIE | MSTATUS_SIE;
         cpu.csr[MIDELEG] = MIP_SSIP | MIP_STIP | MIP_SEIP | MIP_MTIP;
         cpu.csr[MEDELEG] = 0xffff;
         cpu.csr[MENVCFG] = MENVCFG_STCE | MENVCFG_ADUE;

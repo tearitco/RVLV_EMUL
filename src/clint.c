@@ -5,14 +5,22 @@ void clint_init(CLINT *c)
 {
     if (!c)
         return;
-    *c = (CLINT){ .mtimecmp = ~0ULL };
+    *c = (CLINT){ 
+        .mtimecmp = ~0ULL,
+        .tick_per_instr_num = 100000000,  // 100 MHz target frequency
+        .tick_per_instr_den = 2350000     // ~2.35 MIPS host instructions/sec
+    };
 }
 
 void clint_tick(CLINT *c, uint64_t n)
 {
     if (!c)
         return;
-    c->mtime += n;
+    // Scale mtime increment to match target frequency
+    // mtime += n * (target_freq / host_instr_rate)
+    __uint128_t inc = (__uint128_t)n * c->tick_per_instr_num;
+    inc /= c->tick_per_instr_den;
+    c->mtime += (uint64_t)inc;
 }
 
 Trap clint_load(CLINT *c, uint64_t addr, uint64_t bits, uint64_t *out)

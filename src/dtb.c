@@ -311,6 +311,10 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
             goto fail;
         if (prop_str(&f, "compatible", "virtio,mmio") < 0)
             goto fail;
+        if (prop_str(&f, "status", "okay") < 0)
+            goto fail;
+        if (prop_empty(&f, "dma-coherent") < 0)
+            goto fail;
         uint32_t vio_reg[4] = { 0, 0x10001000, 0, 0x1000 };
         if (prop_u32s(&f, "reg", vio_reg, 4) < 0)
             goto fail;
@@ -318,6 +322,7 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
             goto fail;
         if (prop_u32(&f, "interrupts", VIRTIO_IRQ) < 0)
             goto fail;
+        fprintf(stderr, "[DTB] virtio_mmio node added\n");
         if (node_end(&f) < 0)
             goto fail;
     }

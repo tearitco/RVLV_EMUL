@@ -1072,15 +1072,15 @@ int cpu_step(CPU *cpu)
             ff_cooldown--;
         } else if ((cpu->csr[MENVCFG] & MENVCFG_STCE) &&
             (cpu->csr[MIDELEG] & MIP_STIP) &&
-            (cpu->csr[MIE] & MIP_STIP) &&
             (cpu->csr[MIP] & MIP_STIP) == 0 &&
-            (cpu->csr[MSTATUS] & MSTATUS_SIE) &&
-            cpu->csr[STIMECMP] != ~0ULL &&
-            cpu->csr[STIMECMP] - cpu->bus.clint.mtime > 100000) {
+            (cpu->csr[MSTATUS] & MSTATUS_SPP) != 0 &&  /* in S-mode */
+            cpu->csr[STIMECMP] - cpu->bus.clint.mtime > 10) {
             uint64_t before = cpu->bus.clint.mtime;
-            clint_tick(&cpu->bus.clint, cpu->csr[STIMECMP] - cpu->bus.clint.mtime);
+            uint64_t target = cpu->csr[STIMECMP];
+            if (target == ~0ULL) target = cpu->bus.clint.mtime + 100000000;  // calibration: jump 100ms
+            clint_tick(&cpu->bus.clint, target - cpu->bus.clint.mtime);
             cpu->csr[MIP] |= MIP_STIP;
-            ff_cooldown = 10000;
+            ff_cooldown = 100;
             static int ff_count = 0;
             if (++ff_count <= 5)
                 fprintf(stderr, "[FF] mtime %lu -> %lu stimecmp=%lu priv=%d\n",
@@ -1124,26 +1124,30 @@ int cpu_step(CPU *cpu)
         }
         if (hi - lo < 4096ull) {
             cpu->loop_count++;
-            if (cpu->loop_count > 64ull) {
+            if (cpu->loop_count > 16ull) {
                 uint64_t now = cpu->bus.clint.mtime;
                 uint64_t target = ~0ull;
                 if ((cpu->csr[MENVCFG] & MENVCFG_STCE) != 0 &&
                     (cpu->csr[MIE] & MIP_STIP) != 0 &&
                     (cpu->csr[MIDELEG] & MIP_STIP) != 0 &&
-                    cpu->csr[STIMECMP] != ~0ULL &&
-                    cpu->csr[STIMECMP] - now > 100000 &&
+                    cpu->csr[STIMECMP] - now > 10 &&
                     cpu->csr[STIMECMP] < target)
                     target = cpu->csr[STIMECMP];
+if (target == ~0ull &&
+                    (cpu->csr[MENVCFG] & MENVCFG_STCE) != 0 &&
+                    (cpu->csr[MIDELEG] & MIP_STIP) != 0 &&
+                    (cpu->csr[MSTATUS] & MSTATUS_SPP) != 0)
+                    target = now + 100000000;  // calibration: jump 100ms
                 if ((cpu->csr[MIE] & MIP_MTIP) != 0 &&
                     (cpu->csr[MIDELEG] & MIP_MTIP) == 0 &&
                     (cpu->csr[MSTATUS] & MSTATUS_MIE) != 0 &&
-                    cpu->bus.clint.mtimecmp - now > 100000 &&
+                    cpu->bus.clint.mtimecmp - now > 10 &&
                     cpu->bus.clint.mtimecmp < target)
                     target = cpu->bus.clint.mtimecmp;
                 if (target != ~0ull && target > now)
                     clint_tick(&cpu->bus.clint, target - now);
                 else
-                    clint_tick(&cpu->bus.clint, 1000000ull);
+                    clint_tick(&cpu->bus.clint, 100000ull);
                 if (cpu->bus.clint.mtime >= cpu->bus.clint.mtimecmp)
                     cpu->csr[MIP] |= MIP_MTIP;
                 if ((cpu->csr[MENVCFG] & MENVCFG_STCE) &&
