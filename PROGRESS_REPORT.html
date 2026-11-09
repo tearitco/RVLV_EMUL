@@ -68,14 +68,21 @@ cpu->bus.clint.mtimecmp = when;</pre>
         <img src="/tmp/fb.png" alt="Framebuffer dump (80x80, currently blank - kernel hasn't initialized display)">
         <p><small>Framebuffer: 80x80 RGB, currently all zeros (kernel hasn't initialized display)</small></p>
 
-        <h3>7. prisc_x Binaries Available</h3>
-        <span class="badge badge-info">AVAILABLE</span>
-        <table>
-            <tr><th>Binary</th><th>Arch</th><th>Type</th><th>Size</th></tr>
-            <tr><td>prisc_x</td><td>x86_64</td><td>Host test binary</td><td>48 KB</td></tr>
-            <tr><td>prisc_x_linux</td><td>RISC-V</td><td>Linux userspace (dynamic)</td><td>57 KB</td></tr>
-            <tr><td>prisc_x_bare.elf</td><td>RISC-V</td><td>Bare-metal (static)</td><td>2.4 MB</td></tr>
-        </table>
+        <h3>8. Bare-Metal Test Execution (NEW)</h3>
+        <span class="badge badge-success">PASS</span>
+        <p>Minimal bare-metal ELF (<code>bare_test.elf</code>) runs successfully on rvemu with UART output:</p>
+        <div class="terminal">
+=== Bare-metal test starting ===
+Count: 0
+Count: 1
+Count: 2
+Count: 3
+Count: 4
+Memory test: PASS
+=== Bare-metal test complete ===
+stopped pc=800000e8 priv=3 mstatus=a00003800 mcause=0 satp=0 mtvec=0 stvec=0 instret=955
+        </div>
+        <p><small>Built with <code>startup.s</code> (stack setup, .bss zero, calls main)</small></p>
     </div>
 
     <div class="section warning">
@@ -135,6 +142,7 @@ gcc -O2 -std=gnu11 -I"XO.SFPGA.NN/src" -Iincludes -o build/main main.c build/src
             <tr><td>WFI fast-forward</td><td class="badge badge-success">WORKING</td><td>Skips idle loops</td></tr>
             <tr><td>Timer overdue check</td><td class="badge badge-success">WORKING</td><td>Immediate interrupt check</td></tr>
             <tr><td>Framebuffer dump</td><td class="badge badge-success">WORKING</td><td>PPM output, PNG convertible</td></tr>
+            <tr><td>Bare-metal test</td><td class="badge badge-success">PASS</td><td>UART output, memory test PASS</td></tr>
             <tr><td>Linux boot</td><td class="badge badge-warning">STUCK</td><td>Timer calibration loop</td></tr>
             <tr><td>prisc_x bare-metal</td><td class="badge badge-warning">FAULT</td><td>Load access fault at 0x80000034</td></tr>
             <tr><td>prisc_x Linux</td><td class="badge badge-info">UNTESTED</td><td>Requires Linux userspace</td></tr>
