@@ -102,124 +102,129 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    CPU cpu;
-    if (cpu_init(&cpu, mem_mib * 1024ull * 1024ull, disk, virtio_legacy) < 0) {
-        fprintf(stderr, "failed to initialize emulator (DRAM/disk)\n");
+    CPU *cpu = calloc(1, sizeof(CPU));
+    if (!cpu) {
+        fprintf(stderr, "failed to allocate CPU\n");
         return 1;
     }
-    cpu.dump = dump;
-    cpu.trace_trap = trace_trap;
-    if (jit_enabled && cpu.jit)
-        jit_runtime_enable(cpu.jit);
+    if (cpu_init(cpu, mem_mib * 1024ull * 1024ull, disk, virtio_legacy) < 0) {
+        fprintf(stderr, "failed to initialize emulator (DRAM/disk)\n");
+        free(cpu);
+        return 1;
+    }
+    cpu->dump = dump;
+    cpu->trace_trap = trace_trap;
+    if (jit_enabled && cpu->jit)
+        jit_runtime_enable(cpu->jit);
 
     uint64_t entry = DRAM_BASE;
     uint64_t ksize = 0;
     if (bios) {
         uint64_t bentry = DRAM_BASE;
-        if (load_image(&cpu, bios, DRAM_BASE, &bentry, NULL) < 0) {
-            cpu_destroy(&cpu);
+        if (load_image(cpu, bios, DRAM_BASE, &bentry, NULL) < 0) {
+            cpu_destroy(cpu);
             return 1;
         }
         entry = bentry;
         if (kernel) {
-            if (load_image(&cpu, kernel, 0x80200000ull, NULL, &ksize) < 0) {
-                cpu_destroy(&cpu);
+            if (load_image(cpu, kernel, 0x80200000ull, NULL, &ksize) < 0) {
+                cpu_destroy(cpu);
                 return 1;
             }
         }
     } else if (kernel) {
-        if (load_image(&cpu, kernel, DRAM_BASE, &entry, &ksize) < 0) {
-            cpu_destroy(&cpu);
+        if (load_image(cpu, kernel, DRAM_BASE, &entry, &ksize) < 0) {
+            cpu_destroy(cpu);
             return 1;
         }
     }
 
     uint64_t initrd_start = 0, initrd_end = 0;
     if (initrd) {
-        initrd_start = DRAM_BASE + cpu.bus.dram.size - 8 * 1024 * 1024ull;
-        if (load_image(&cpu, initrd, initrd_start, &initrd_start, NULL) < 0) {
-            cpu_destroy(&cpu);
+        initrd_start = DRAM_BASE + cpu->bus.dram.size - 8 * 1024 * 1024ull;
+        if (load_image(cpu, initrd, initrd_start, &initrd_start, NULL) < 0) {
+            cpu_destroy(cpu);
             return 1;
         }
         FILE *f = fopen(initrd, "rb");
         if (!f) {
-            cpu_destroy(&cpu);
+            cpu_destroy(cpu);
             return 1;
         }
         if (fseek(f, 0, SEEK_END) != 0) {
             fclose(f);
-            cpu_destroy(&cpu);
+            cpu_destroy(cpu);
             return 1;
         }
         long n = ftell(f);
         fclose(f);
         if (n < 0) {
-            cpu_destroy(&cpu);
+            cpu_destroy(cpu);
             return 1;
         }
         initrd_end = initrd_start + (uint64_t)n;
     }
 
-    uint64_t dtb_addr = DRAM_BASE + cpu.bus.dram.size - 2 * 1024 * 1024ull;
+    uint64_t dtb_addr = DRAM_BASE + cpu->bus.dram.size - 2 * 1024 * 1024ull;
     int need_dtb = linux_boot || bios || dtb_file;
     if (dtb_file) {
         uint64_t e = dtb_addr;
-        if (load_image(&cpu, dtb_file, dtb_addr, &e, NULL) < 0) {
-            cpu_destroy(&cpu);
+        if (load_image(cpu, dtb_file, dtb_addr, &e, NULL) < 0) {
+            cpu_destroy(cpu);
             return 1;
         }
         dtb_addr = e;
     } else if (need_dtb) {
         uint64_t dtsz = 0;
-        if (generate_dtb(&cpu, cpu.bus.dram.size, initrd_start, initrd_end, bootargs, dtb_addr,
+        if (generate_dtb(cpu, cpu->bus.dram.size, initrd_start, initrd_end, bootargs, dtb_addr,
                          &dtsz) < 0) {
             fprintf(stderr, "failed to generate DTB\n");
-            cpu_destroy(&cpu);
+            cpu_destroy(cpu);
             return 1;
         }
         fprintf(stderr, "[MAIN] DTB generated at 0x%lx, size=%lu\n", dtb_addr, dtsz);
         FILE *f = fopen("/tmp/generated.dtb", "wb");
         if (f) {
-            fwrite(cpu.bus.dram.mem + (dtb_addr - DRAM_BASE), 1, dtsz, f);
+            fwrite(cpu->bus.dram.mem + (dtb_addr - DRAM_BASE), 1, dtsz, f);
             fclose(f);
             fprintf(stderr, "[MAIN] DTB dumped to /tmp/generated.dtb\n");
         }
     }
 
-    cpu.pc = entry;
-    cpu.regs[10] = 0;
-    cpu.regs[11] = need_dtb ? dtb_addr : 0;
-    cpu.dtb_addr = dtb_addr;
-    cpu.entry = entry;
+    cpu->pc = entry;
+    cpu->regs[10] = 0;
+    cpu->regs[11] = need_dtb ? dtb_addr : 0;
+    cpu->dtb_addr = dtb_addr;
+    cpu->entry = entry;
     if (linux_boot && !bios) {
-        cpu.priv = PRIV_S;
-        cpu.sbi = 1;
-        cpu.csr[MSTATUS] = (2ULL << 32) | (2ULL << 34) | MSTATUS_FS_INITIAL | MSTATUS_SPIE | MSTATUS_SIE;
-        cpu.csr[MIDELEG] = MIP_SSIP | MIP_STIP | MIP_SEIP | MIP_MTIP;
-        cpu.csr[MEDELEG] = 0xffff;
-        cpu.csr[MENVCFG] = MENVCFG_STCE | MENVCFG_ADUE;
-        cpu.csr[MCOUNTEREN] = 0x7;
+        cpu->priv = PRIV_S;
+        cpu->sbi = 1;
+        cpu->csr[MSTATUS] = (2ULL << 32) | (2ULL << 34) | MSTATUS_FS_INITIAL | MSTATUS_SPIE | MSTATUS_SIE;
+        cpu->csr[MIDELEG] = MIP_SSIP | MIP_STIP | MIP_SEIP | MIP_MTIP;
+        cpu->csr[MEDELEG] = 0xffff;
+        cpu->csr[MENVCFG] = MENVCFG_STCE | MENVCFG_ADUE;
+        cpu->csr[MCOUNTEREN] = 0x7;
     }
 
     uint64_t steps = 0;
-    while (!cpu.halt) {
-        cpu_step(&cpu);
+    while (!cpu->halt) {
+        cpu_step(cpu);
         steps++;
         if (max_inst && steps >= max_inst) {
             fprintf(stderr,
                     "stopped pc=%" PRIx64 " priv=%u mstatus=%" PRIx64 " mcause=%" PRIx64
                     " satp=%" PRIx64 " mtvec=%" PRIx64 " stvec=%" PRIx64 " instret=%" PRIu64 "\n",
-                    cpu.pc, cpu.priv, cpu.csr[MSTATUS], cpu.csr[MCAUSE], cpu.csr[SATP],
-                    cpu.csr[MTVEC], cpu.csr[STVEC], cpu.instret);
+                    cpu->pc, cpu->priv, cpu->csr[MSTATUS], cpu->csr[MCAUSE], cpu->csr[SATP],
+                    cpu->csr[MTVEC], cpu->csr[STVEC], cpu->instret);
             break;
         }
-        if (cpu.pc == 0 && cpu.priv == PRIV_M && (cpu.csr[MTVEC] & ~3ull) == 0)
+        if (cpu->pc == 0 && cpu->priv == PRIV_M && (cpu->csr[MTVEC] & ~3ull) == 0)
             break;
     }
     uart_restore_term();
-    int code = cpu.halt_code;
+    int code = cpu->halt_code;
     if (fb_dump_path)
-        bus_dump_fb(&cpu.bus, fb_dump_path);
-    cpu_destroy(&cpu);
+        bus_dump_fb(&cpu->bus, fb_dump_path);
+    cpu_destroy(cpu);
     return code;
 }

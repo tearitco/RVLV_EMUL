@@ -362,6 +362,7 @@ void cpu_reset(CPU *cpu)
     cpu->csr[PMPCFG0] = 0x0f;
     cpu->reservation_valid = 0;
     cpu->instret = 0;
+    cpu->cycle_counter = 0;
     cpu->wfi = 0;
     cpu->halt = 0;
     cpu->halt_code = 0;
@@ -1078,7 +1079,9 @@ int cpu_step(CPU *cpu)
             uint64_t before = cpu->bus.clint.mtime;
             uint64_t target = cpu->csr[STIMECMP];
             if (target == ~0ULL) target = cpu->bus.clint.mtime + 100000000;  // calibration: jump 100ms
-            clint_tick(&cpu->bus.clint, target - cpu->bus.clint.mtime);
+            uint64_t delta = target - cpu->bus.clint.mtime;
+            clint_tick(&cpu->bus.clint, delta);
+            cpu->cycle_counter += delta;
             cpu->csr[MIP] |= MIP_STIP;
             ff_cooldown = 100;
             static int ff_count = 0;
@@ -1153,6 +1156,15 @@ if (target == ~0ull &&
                 if ((cpu->csr[MENVCFG] & MENVCFG_STCE) &&
                     cpu->bus.clint.mtime >= cpu->csr[STIMECMP])
                     cpu->csr[MIP] |= MIP_STIP;
+                /* Force timer interrupt if delegated and pending,
+                 * even if SIE=0 or MIE=0 (kernel spinning with interrupts disabled). */
+                if ((cpu->csr[MIP] & MIP_STIP) &&
+                    (cpu->csr[MIDELEG] & MIP_STIP)) {
+                    Trap t = { .taken = 1, .cause = 5 };  // STIP = interrupt 5
+                    take_trap(cpu, t);
+                    cpu->loop_count = 0;
+                    return 0;
+                }
                 cpu->loop_count = 0;
                 return 0;
             }
@@ -1179,10 +1191,14 @@ if (target == ~0ull &&
             target = cpu->csr[STIMECMP];
             have_timer = 1;
         }
-        if (have_timer && cpu->bus.clint.mtime < target)
-            clint_tick(&cpu->bus.clint, target - cpu->bus.clint.mtime);
-        else
+        if (have_timer && cpu->bus.clint.mtime < target) {
+            uint64_t delta = target - cpu->bus.clint.mtime;
+            clint_tick(&cpu->bus.clint, delta);
+            cpu->cycle_counter += delta;
+        } else {
             clint_tick(&cpu->bus.clint, 1024);
+            cpu->cycle_counter += 1024;
+        }
         if (cpu->bus.clint.mtime >= cpu->bus.clint.mtimecmp)
             cpu->csr[MIP] |= MIP_MTIP;
         if ((cpu->csr[MENVCFG] & MENVCFG_STCE) &&
@@ -1239,6 +1255,7 @@ if (target == ~0ull &&
                     uint64_t dt = iterations * 2;
                     cpu->pc = inst_pc + 4;       /* fall through */
                     clint_tick(&cpu->bus.clint, dt);
+                    cpu->cycle_counter += dt;
                     if (cpu->bus.clint.mtime >= cpu->bus.clint.mtimecmp)
                         cpu->csr[MIP] |= MIP_MTIP;
                     if ((cpu->csr[MENVCFG] & MENVCFG_STCE) &&
@@ -1246,6 +1263,7 @@ if (target == ~0ull &&
                         cpu->csr[MIP] |= MIP_STIP;
                     cpu->regs[cur_rs1] = 0;
                     cpu->instret += iterations * 2;
+                    cpu->cycle_counter += iterations * 2 * 43;
                     cpu->regs[0] = 0;
                     cpu->prev_inst = inst;
                     cpu->prev_pc = inst_pc;
@@ -1257,6 +1275,12 @@ if (target == ~0ull &&
     t = cpu_execute(cpu, inst, ilen);
     cpu->regs[0] = 0;
     cpu->instret++;
+    /* Cycle counter advances at target frequency (100 MHz) for TIME CSR */
+    {
+        extern void clint_tick_scale(CLINT *, uint64_t, uint64_t *);
+        /* Simple scaling: 100 MHz target / ~2.35 MIPS host = ~42.5 cycles per instruction */
+        cpu->cycle_counter += 43;
+    }
     cpu->prev_inst = inst;
     cpu->prev_pc = inst_pc;
     if (cpu->bus.test_exit) {
