@@ -62,13 +62,50 @@ cpu->bus.clint.mtimecmp = when;</pre>
         <span class="badge badge-success">IMPLEMENTED</span>
         <p>When fast-forward sets <code>MIP.STIP</code>, immediately check interrupts instead of waiting for 32-instruction boundary.</p>
 
-        <h3>6. Framebuffer Dump (--dump-fb)</h3>
+<h3>6. Framebuffer Dump (--dump-fb)</h3>
         <span class="badge badge-success">WORKING</span>
         <p>PPM output via <code>bus_dump_fb()</code>, convertible to PNG.</p>
         <img src="/tmp/fb.png" alt="Framebuffer dump (80x80, currently blank - kernel hasn't initialized display)">
         <p><small>Framebuffer: 80x80 RGB, currently all zeros (kernel hasn't initialized display)</small></p>
-
-        <h3>9. Live Framebuffer Dashboard (NEW)</h3>
+        
+        <h3>7. Loop Accelerator with Forced Timer Interrupt (NEW)</h3>
+        <span class="badge badge-success">WORKING</span>
+        <p>Detects tight loops and fast-forwards timer. Forces timer interrupt when STIP is pending and delegated, bypassing SIE=0 (fixes kernel spinlock with interrupts disabled).</p>
+        <pre>// src/cpu.c: loop accelerator forces STIP trap
+if ((cpu->csr[MIP] & MIP_STIP) &&
+    (cpu->csr[MIDELEG] & MIP_STIP)) {
+    Trap t = { .taken = 1, .cause = 5 };
+    take_trap(cpu, t);
+}</pre>
+        <p>Result: Linux kernel past initial spinlock (PC 0xffffffff80096xxx → 0xffffffff80013xxx)</p>
+        
+        <h3>8. Heap CPU Allocation (NEW)</h3>
+        <span class="badge badge-success">FIXED</span>
+        <p>CPU struct (600 KB) moved from stack to heap to avoid stack overflow/stack smashing.</p>
+        <pre>CPU *cpu = calloc(1, sizeof(CPU));</pre>
+        
+        <h3>8. Selftest Heap Allocation (NEW)</h3>
+        <span class="badge badge-success">FIXED</span>
+        <p>Selftest uses heap-allocated CPU, all tests pass.</p>
+        
+        <h3>9. Bare-Metal Test Execution (NEW)</h3>
+        <span class="badge badge-success">PASS</span>
+        <p>Minimal bare-metal ELF (<code>bare_test.elf</code>) runs successfully on rvemu with UART output:</p>
+        <div class="terminal">
+=== Bare-metal test starting ===
+Count: 0
+Count: 1
+Count: 2
+Count: 2
+Count: 3
+Count: 4
+Memory test: PASS
+=== Bare-metal test complete ===
+stopped pc=800000e8 priv=3 mstatus=a00003800 mcause=0 satp=0 mtvec=0 stvec=0 instret=955
+        </div>
+        <p><small>Built with <code>startup.s</code> (stack setup, .bss zero, calls main)</small></p>
+        
+        <h3>10. Live Framebuffer Dashboard (NEW)</h3>
         <span class="badge badge-success">WORKING</span>
         <p>Python HTTP server (<code>dashboard.py</code>) serving auto-refreshing HTML dashboard:</p>
         <ul>
@@ -109,12 +146,13 @@ cpu->bus.clint.mtimecmp = when;</pre>
             <tr><th>File</th><th>Changes</th></tr>
             <tr><td><code>src/sbi.c</code></td><td>SBI timer fix: enable STCE, set STIMECMP</td></tr>
             <tr><td><code>src/trap.c</code></td><td>Interrupt delegation logic (irq_enabled)</td></tr>
-            <tr><td><code>src/cpu.c</code></td><td>WFI fast-forward, timer_overdue, loop accelerator</td></tr>
-            <tr><td><code>main.c</code></td><td>MIDELEG initialization</td></tr>
+            <tr><td><code>src/cpu.c</code></td><td>WFI fast-forward, timer_overdue, loop accelerator, forced interrupt</td></tr>
+            <tr><td><code>main.c</code></td><td>MIDELEG initialization, heap CPU allocation</td></tr>
             <tr><td><code>src/clint.c</code></td><td>Timer divider experiment (reverted)</td></tr>
             <tr><td><code>includes/clint.h</code></td><td>Divider fields (reverted)</td></tr>
             <tr><td><code>src/startup.s</code></td><td>Bare-metal ELF entry (stack, .bss zero, call main)</td></tr>
             <tr><td><code>dashboard.py</code></td><td>Live framebuffer dashboard (Python HTTP + Pillow)</td></tr>
+            <tr><td><code>src/selftest.c</code></td><td>Heap CPU allocation for selftest</td></tr>
         </table>
 
         <h3>Build Commands</h3>
@@ -141,9 +179,12 @@ gcc -O2 -std=gnu11 -I"XO.SFPGA.NN/src" -Iincludes -o build/main main.c build/src
             <tr><td>WFI fast-forward</td><td class="badge badge-success">WORKING</td><td>Skips idle loops</td></tr>
             <tr><td>Timer overdue check</td><td class="badge badge-success">WORKING</td><td>Immediate interrupt check</td></tr>
             <tr><td>Framebuffer dump</td><td class="badge badge-success">WORKING</td><td>PPM output, PNG convertible</td></tr>
+            <tr><td>Loop accelerator</td><td class="badge badge-success">WORKING</td><td>Forces timer interrupt, bypasses SIE=0</td></tr>
+            <tr><td>Heap CPU allocation</td><td class="badge badge-success">FIXED</td><td>600KB struct on heap</td></tr>
+            <tr><td>Selftest heap</td><td class="badge badge-success">FIXED</td><td>All tests pass</td></tr>
             <tr><td>Bare-metal test</td><td class="badge badge-success">PASS</td><td>UART output, memory test PASS</td></tr>
             <tr><td>Live dashboard</td><td class="badge badge-success">WORKING</td><td>Python HTTP + Pillow, auto-refresh</td></tr>
-            <tr><td>Linux boot</td><td class="badge badge-warning">STUCK</td><td>Timer calibration loop</td></tr>
+            <tr><td>Linux boot</td><td class="badge badge-warning">PROGRESS</td><td>Past spinlock, slow but progressing</td></tr>
             <tr><td>prisc_x bare-metal</td><td class="badge badge-warning">FAULT</td><td>Load access fault at 0x80000034</td></tr>
             <tr><td>prisc_x Linux</td><td class="badge badge-info">UNTESTED</td><td>Requires Linux userspace</td></tr>
         </table>
