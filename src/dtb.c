@@ -135,6 +135,24 @@ static int prop_str(Fdt *f, const char *name, const char *s)
     return prop(f, name, s, (uint32_t)strlen(s) + 1);
 }
 
+static int prop_str_array(Fdt *f, const char *name, const char **strings, int count)
+{
+    size_t total = 0;
+    for (int i = 0; i < count; i++)
+        total += strlen(strings[i]) + 1;
+    char *buf = malloc(total);
+    if (!buf) return -1;
+    char *p = buf;
+    for (int i = 0; i < count; i++) {
+        size_t len = strlen(strings[i]) + 1;
+        memcpy(p, strings[i], len);
+        p += len;
+    }
+    int ret = prop(f, name, buf, (uint32_t)total);
+    free(buf);
+    return ret;
+}
+
 static int prop_empty(Fdt *f, const char *name)
 {
     return prop(f, name, "", 0);
@@ -197,6 +215,8 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
         goto fail;
     if (node_begin(&f, "cpu@0") < 0)
         goto fail;
+    if (prop_u32(&f, "phandle", 1) < 0)
+        goto fail;
     if (prop_str(&f, "device_type", "cpu") < 0)
         goto fail;
     if (prop_u32(&f, "reg", 0) < 0)
@@ -205,7 +225,7 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
         goto fail;
     if (prop_str(&f, "compatible", "riscv") < 0)
         goto fail;
-    if (prop_str(&f, "riscv,isa", "rv64imafdc") < 0)
+    if (prop_str(&f, "riscv,isa", "rv64imafdcsu") < 0)
         goto fail;
     if (prop_str(&f, "mmu-type", "riscv,sv39") < 0)
         goto fail;
@@ -217,10 +237,22 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
         goto fail;
     if (prop_str(&f, "compatible", "riscv,cpu-intc") < 0)
         goto fail;
-    uint32_t intc_ph = 1;
-    if (prop_u32(&f, "phandle", intc_ph) < 0)
+    if (prop_u32(&f, "phandle", 2) < 0)
         goto fail;
-    if (prop_u32(&f, "linux,phandle", intc_ph) < 0)
+    if (node_end(&f) < 0)
+        goto fail;
+    if (node_end(&f) < 0)
+        goto fail;
+    if (node_end(&f) < 0)
+        goto fail;
+
+    if (node_begin(&f, "cpu-map") < 0)
+        goto fail;
+    if (node_begin(&f, "cluster0") < 0)
+        goto fail;
+    if (node_begin(&f, "core0") < 0)
+        goto fail;
+    if (prop_u32(&f, "cpu", 1) < 0)
         goto fail;
     if (node_end(&f) < 0)
         goto fail;
@@ -240,17 +272,18 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
     if (prop_empty(&f, "ranges") < 0)
         goto fail;
 
-    uint32_t plic_ph = 2;
     if (node_begin(&f, "clint@2000000") < 0)
         goto fail;
-    if (prop_str(&f, "compatible", "sifive,clint0") < 0)
+    const char *clint_compat[] = { "riscv,timer", "sifive,clint0" };
+    if (prop_str_array(&f, "compatible", clint_compat, 2) < 0)
         goto fail;
     uint32_t clint_reg[4] = { 0, 0x2000000, 0, 0x10000 };
     if (prop_u32s(&f, "reg", clint_reg, 4) < 0)
         goto fail;
     if (prop_u32(&f, "clock-frequency", 100000000) < 0)
         goto fail;
-    uint32_t clint_irq[4] = { intc_ph, 3, intc_ph, 7 };
+    /* Connect CLINT timer interrupt (MTIP=7) and IPI (MSIP=3) to PLIC */
+    uint32_t clint_irq[4] = { 3, 7, 3, 3 };
     if (prop_u32s(&f, "interrupts-extended", clint_irq, 4) < 0)
         goto fail;
     if (node_end(&f) < 0)
@@ -269,12 +302,12 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
     uint32_t plic_reg[4] = { 0, 0x0c000000, 0, 0x4000000 };
     if (prop_u32s(&f, "reg", plic_reg, 4) < 0)
         goto fail;
-    uint32_t plic_irq[4] = { intc_ph, 11, intc_ph, 9 };
+    uint32_t plic_irq[4] = { 2, 11, 2, 9 };
     if (prop_u32s(&f, "interrupts-extended", plic_irq, 4) < 0)
         goto fail;
-    if (prop_u32(&f, "phandle", plic_ph) < 0)
+    if (prop_u32(&f, "phandle", 3) < 0)
         goto fail;
-    if (prop_u32(&f, "linux,phandle", plic_ph) < 0)
+    if (prop_u32(&f, "linux,phandle", 3) < 0)
         goto fail;
     if (node_end(&f) < 0)
         goto fail;
@@ -293,9 +326,9 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
     uint32_t uart_reg[4] = { 0, 0x10000000, 0, 0x100 };
     if (prop_u32s(&f, "reg", uart_reg, 4) < 0)
         goto fail;
-    if (prop_u32(&f, "interrupt-parent", plic_ph) < 0)
+    if (prop_u32(&f, "interrupt-parent", 3) < 0)
         goto fail;
-    if (prop_u32(&f, "interrupts", UART_IRQ) < 0)
+    if (prop_u32(&f, "interrupts", 10) < 0)
         goto fail;
     if (prop_u32(&f, "clock-frequency", 3686400) < 0)
         goto fail;
@@ -318,9 +351,9 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
         uint32_t vio_reg[4] = { 0, 0x10001000, 0, 0x1000 };
         if (prop_u32s(&f, "reg", vio_reg, 4) < 0)
             goto fail;
-        if (prop_u32(&f, "interrupt-parent", plic_ph) < 0)
+        if (prop_u32(&f, "interrupt-parent", 3) < 0)
             goto fail;
-        if (prop_u32(&f, "interrupts", VIRTIO_IRQ) < 0)
+        if (prop_u32(&f, "interrupts", 1) < 0)
             goto fail;
         fprintf(stderr, "[DTB] virtio_mmio node added\n");
         if (node_end(&f) < 0)
