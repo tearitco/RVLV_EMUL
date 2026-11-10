@@ -31,7 +31,7 @@ uint64_t csr_read_raw(const CPU *cpu, uint32_t addr)
     case SIP:
         return cpu->csr[MIP] & cpu->csr[MIDELEG];
     case TIME:
-        return cpu->instret;
+        return cpu->cycle_counter;
     case CYCLE:
     case MCYCLE:
         return cpu->instret;

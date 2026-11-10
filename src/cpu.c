@@ -1125,7 +1125,7 @@ int cpu_step(CPU *cpu)
             if (cpu->loop_hist[i] < lo) lo = cpu->loop_hist[i];
             if (cpu->loop_hist[i] > hi) hi = cpu->loop_hist[i];
         }
-        if (hi - lo < 4096ull) {
+if (hi - lo < 4096ull) {
             cpu->loop_count++;
             if (cpu->loop_count > 16ull) {
                 uint64_t now = cpu->bus.clint.mtime;
@@ -1136,17 +1136,23 @@ int cpu_step(CPU *cpu)
                     cpu->csr[STIMECMP] - now > 10 &&
                     cpu->csr[STIMECMP] < target)
                     target = cpu->csr[STIMECMP];
-if (target == ~0ull &&
+                if (target == ~0ull &&
                     (cpu->csr[MENVCFG] & MENVCFG_STCE) != 0 &&
                     (cpu->csr[MIDELEG] & MIP_STIP) != 0 &&
                     (cpu->csr[MSTATUS] & MSTATUS_SPP) != 0)
-                    target = now + 100000000;  // calibration: jump 100ms
+                    target = now + 100000000;  /* calibration: jump 100ms */
                 if ((cpu->csr[MIE] & MIP_MTIP) != 0 &&
                     (cpu->csr[MIDELEG] & MIP_MTIP) == 0 &&
                     (cpu->csr[MSTATUS] & MSTATUS_MIE) != 0 &&
                     cpu->bus.clint.mtimecmp - now > 10 &&
                     cpu->bus.clint.mtimecmp < target)
                     target = cpu->bus.clint.mtimecmp;
+                /* Aggressive spinlock fast-forward: if no timer deadline but in tight
+                 * S-mode loop, fast-forward massively to break spinlock */
+                if (target == ~0ull &&
+                    (cpu->csr[MSTATUS] & MSTATUS_SPP) != 0) {
+                    target = now + 1000000000;  /* 1 second = 1B ticks */
+                }
                 if (target != ~0ull && target > now)
                     clint_tick(&cpu->bus.clint, target - now);
                 else
@@ -1161,6 +1167,13 @@ if (target == ~0ull &&
                 if ((cpu->csr[MIP] & MIP_STIP) &&
                     (cpu->csr[MIDELEG] & MIP_STIP)) {
                     Trap t = { .taken = 1, .cause = 5 };  // STIP = interrupt 5
+                    take_trap(cpu, t);
+                    cpu->loop_count = 0;
+                    return 0;
+                }
+                /* Aggressive: if we fast-forwarded a lot (spinlock), force interrupt */
+                if (target != ~0ull && target > now + 100000000) {
+                    Trap t = { .taken = 1, .cause = 5 };
                     take_trap(cpu, t);
                     cpu->loop_count = 0;
                     return 0;
