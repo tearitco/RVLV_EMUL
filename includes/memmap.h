@@ -18,7 +18,7 @@
 #define DRAM_BASE      0x80000000ULL
 
 #define UART_IRQ       10
-#define VIRTIO_IRQ     1
+#define VIRTIO_IRQ     32
 
 #define PAGE_SIZE      4096ULL
 

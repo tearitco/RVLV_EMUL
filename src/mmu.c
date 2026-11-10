@@ -244,6 +244,14 @@ Trap cpu_load(CPU *cpu, uint64_t addr, uint64_t bits, uint64_t *out)
     return t;
 }
 
+Trap cpu_load_physical(CPU *cpu, uint64_t pa, uint64_t bits, uint64_t *out)
+{
+    Trap t = bus_load(&cpu->bus, pa, bits, out);
+    if (t.taken)
+        t.tval = pa;
+    return t;
+}
+
 Trap cpu_store(CPU *cpu, uint64_t addr, uint64_t bits, uint64_t value)
 {
     cpu->reservation_valid = 0;

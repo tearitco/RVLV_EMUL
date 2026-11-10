@@ -291,7 +291,7 @@ typedef enum { OP_ADDI, OP_ADD, OP_SUB, OP_ANDI, OP_ORI, OP_XORI, OP_SLLI, OP_SR
 
 typedef struct {
     OpBase op;
-    int rd, rs1, rs2, imm;
+    int rd, rs1, rs2, rs3, imm;
     char label_ref[32];
     char custom_name[32];
     char literal_arg[1024];
@@ -799,7 +799,7 @@ static void exec_satoi(Inst *i) {
 static void exec_swbin(Inst *i) {
     int fd = (int)regs[i->rs1];
     uint64_t addr = regs[i->rs2];
-    uint64_t len = regs[i->rs3];
+    uint64_t len = regs[i->rs2];  /* Use rs2 for length */
     if (fd < 0) return;
     if (addr >= (uint64_t)MEM_SIZE * 8) return;
     if (addr + len > (uint64_t)MEM_SIZE * 8) len = (uint64_t)MEM_SIZE * 8 - addr;
@@ -813,7 +813,7 @@ static void exec_swbin(Inst *i) {
             uint64_t ba = addr + total + j;
             uint64_t wi = ba / 8;
             uint64_t bo = ba % 8;
-            buf[j] = (uint8_t)((dmem[wi] >> (bo * 8)) & 0xFF);
+            buf[j] = (uint8_t)((mem[wi] >> (bo * 8)) & 0xFF);
         }
         sys_write(fd, buf, chunk);
         total += chunk;

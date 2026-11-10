@@ -8,6 +8,8 @@ typedef struct CLINT {
     uint64_t mtime;
     uint64_t mtimecmp;
     uint32_t msip;
+    uint64_t tick_per_instr_num;
+    uint64_t tick_per_instr_den;
 } CLINT;
 
 void clint_init(CLINT *c);

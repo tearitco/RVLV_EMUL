@@ -6,6 +6,7 @@
 #include "csr.h"
 #include <stdbool.h>
 #include "trap.h"
+#include "jit.h"
 
 enum {
     ACC_FETCH = 0,
@@ -35,6 +36,7 @@ typedef struct CPU {
     uint64_t reservation_addr;
     uint8_t reservation_size;
     uint64_t instret;
+    uint64_t cycle_counter;  // Separate cycle counter for TIME CSR (runs at target frequency)
     int wfi;
     int halt;
     int halt_code;
@@ -53,6 +55,8 @@ typedef struct CPU {
     /* Counted-loop skip: previous instruction for pattern detection */
     uint32_t prev_inst;
     uint64_t prev_pc;
+    /* JIT runtime (NULL when JIT disabled) */
+    jit_runtime_t *jit;
 } CPU;
 
 int cpu_init(CPU *cpu, uint64_t dram_size, const char *disk_path, int virtio_legacy);
@@ -64,8 +68,10 @@ Trap cpu_execute(CPU *cpu, uint32_t inst, int ilen);
 int cpu_step(CPU *cpu);
 void dump_registers(CPU *cpu);
 Trap cpu_load(CPU *cpu, uint64_t addr, uint64_t bits, uint64_t *out);
+Trap cpu_load_physical(CPU *cpu, uint64_t pa, uint64_t bits, uint64_t *out);
 Trap cpu_store(CPU *cpu, uint64_t addr, uint64_t bits, uint64_t value);
 Trap cpu_load_bytes(CPU *cpu, uint64_t addr, void *buf, uint64_t len);
+Trap cpu_load_bytes_physical(CPU *cpu, uint64_t pa, void *buf, uint64_t len);
 Trap cpu_store_bytes(CPU *cpu, uint64_t addr, const void *buf, uint64_t len);
 Trap cpu_load_string(CPU *cpu, uint64_t addr, char *buf, uint64_t maxlen);
 int cpu_pmp_ok(CPU *cpu, uint64_t addr, uint64_t nbytes, int access, int priv);

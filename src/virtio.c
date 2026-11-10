@@ -66,6 +66,7 @@ int virtio_init(VIRTIO *v, const char *disk_path, int legacy)
     v->disk = buf;
     v->disk_size = size;
     v->present = 1;
+    fprintf(stderr, "[VIRTIO] init: present=1, disk_size=%lu, legacy=%d\n", size, legacy);
     return 0;
 }
 
@@ -250,6 +251,7 @@ Trap virtio_load(VIRTIO *v, uint64_t addr, uint64_t bits, uint64_t *out)
 {
     (void)bits;
     uint64_t off = addr - VIRTIO_BASE;
+    fprintf(stderr, "[VIRTIO] load off=0x%lx bits=%lu\n", off, bits);
     uint64_t val = 0;
     uint64_t sectors = v->disk_size / 512ull;
     switch (off) {
