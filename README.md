@@ -1,6 +1,6 @@
 # A RISC-V emulator written in C
 
-🌐 **Live Dashboard:** [https://your-org.github.io/RVLV_EMUL/](https://your-org.github.io/RVLV_EMUL/)  ·  📂 **GitHub:** [https://github.com/your-org/RVLV_EMUL](https://github.com/your-org/RVLV_EMUL)
+🌐 **Live Dashboard:** [https://tearitco.github.io/RVLV_EMUL/](https://tearitco.github.io/RVLV_EMUL/)  ·  📂 **GitHub:** [https://github.com/tearitco/RVLV_EMUL](https://github.com/tearitco/RVLV_EMUL)
 
 RV64GC (IMAFD + C + Zicsr + Zifencei) system emulator for the QEMU `virt`
 machine. It runs bare-metal RISC-V tests, xv6, and Linux (OpenSBI or built-in
@@ -201,8 +201,8 @@ $ /tmp/fpga out.bit 10             # simulate 10 cycles
 | **FPGA Tests** | 18/18 passing |
 | **Kernel Rebuild** | ~14 days (in progress) |
 
-**📊 Live Dashboard:** [https://your-org.github.io/RVLV_EMUL/](https://your-org.github.io/RVLV_EMUL/)
+**📊 Live Dashboard:** [https://tearitco.github.io/RVLV_EMUL/](https://tearitco.github.io/RVLV_EMUL/)
 
-**🐛 Issues:** [GitHub Issues](https://github.com/your-org/RVLV_EMUL/issues)
+**🐛 Issues:** [GitHub Issues](https://github.com/tearitco/RVLV_EMUL/issues)
 
-**📚 Wiki:** [Project Wiki](https://github.com/your-org/RVLV_EMUL/wiki)
+**📚 Wiki:** [Project Wiki](https://github.com/tearitco/RVLV_EMUL/wiki)
