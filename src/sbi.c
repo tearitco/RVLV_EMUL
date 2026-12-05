@@ -42,6 +42,7 @@ static void sbi_ret(CPU *cpu, int64_t err, uint64_t value)
 
 static void sbi_set_timer(CPU *cpu, uint64_t when)
 {
+    fprintf(stderr, "[SBI] set_timer when=%lx mtime=%lx\n", when, cpu->bus.clint.mtime);
     /* Enable S-mode timer so Linux (S-mode) gets STIP interrupts */
     cpu->csr[MENVCFG] |= MENVCFG_STCE;
     cpu->csr[STIMECMP] = when;
@@ -62,6 +63,8 @@ int sbi_ecall(CPU *cpu)
 
     switch (eid) {
     case SBI_EXT_SET_TIMER:
+        fprintf(stderr, "[SBI] set_timer when=%lu mtime=%lu\n", a0, cpu->bus.clint.mtime);
+        fflush(stderr);
         sbi_set_timer(cpu, a0);
         cpu->regs[10] = 0;
         return 1;

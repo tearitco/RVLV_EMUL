@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include "trap.h"
 
+struct CPU;
+
 typedef struct CLINT {
     uint64_t mtime;
     uint64_t mtimecmp;

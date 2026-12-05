@@ -23,6 +23,6 @@
 #define PAGE_SIZE      4096ULL
 
 #define DEFAULT_DRAM_MIB 128ULL
-#define MAX_DRAM_MIB     2048ULL
+#define MAX_DRAM_MIB     8192ULL
 
 #endif

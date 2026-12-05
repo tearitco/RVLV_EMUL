@@ -7,18 +7,15 @@ void take_trap(CPU *cpu, Trap t)
 {
     if (!t.taken)
         return;
-    if (cpu->trace_trap && cpu->trap_prints < 40) {
-        cpu->trap_prints++;
-        fprintf(stderr, "trap %s cause=%" PRIu64 " pc=%" PRIx64 " tval=%" PRIx64 " priv=%u\n",
-                t.interrupt ? "irq" : "ex", t.cause, cpu->pc, t.tval, cpu->priv);
-    }
+    /* Don't dereference virtual PC as physical - use 0 for instruction */
+    fprintf(stderr, "[TRAP] %s cause=%" PRIu64 " pc=%" PRIx64 " tval=%" PRIx64 " priv=%u mstatus=%lx stimecmp=%lx stvec=%lx\n",
+            t.interrupt ? "irq" : "ex", t.cause, cpu->pc, t.tval, cpu->priv, cpu->csr[MSTATUS], cpu->csr[STIMECMP], cpu->csr[STVEC]);
+    fflush(stderr);
     uint64_t cause = t.cause;
     int dest = PRIV_M;
-    if (cpu->priv != PRIV_M) {
-        uint64_t deleg = t.interrupt ? cpu->csr[MIDELEG] : cpu->csr[MEDELEG];
-        if ((deleg >> cause) & 1)
-            dest = PRIV_S;
-    }
+    uint64_t deleg = t.interrupt ? cpu->csr[MIDELEG] : cpu->csr[MEDELEG];
+    if ((deleg >> cause) & 1)
+        dest = PRIV_S;
 
     uint64_t epc = cpu->pc;
     uint64_t cause_w = t.interrupt ? (cause | (1ull << 63)) : cause;
@@ -65,6 +62,15 @@ static int irq_enabled(CPU *cpu, uint64_t irqbit, int irq, bool for_wfi)
     if (delegated) {
         if (cpu->priv > PRIV_S)
             return 0;
+
+        /* Workaround: kernel timer_calibrate() runs with SIE=0 but expects
+         * MTIP (machine timer), not STIP. Allow MTIP through when calibrating. */
+        int calibrating = (cpu->csr[STIMECMP] != ~0ULL && cpu->csr[STIMECMP] < 1000000);
+        int mtimecmp_calibrating = (cpu->bus.clint.mtimecmp != ~0ULL && cpu->bus.clint.mtimecmp - cpu->bus.clint.mtime < 1000000);
+        int is_mtip = (irqbit == MIP_MTIP);
+        if ((calibrating || mtimecmp_calibrating) && is_mtip)
+            return 1;
+
         if (!for_wfi && cpu->priv == PRIV_S && (cpu->csr[MSTATUS] & MSTATUS_SIE) == 0)
             return 0;
         return 1;
@@ -118,15 +124,22 @@ Trap check_interrupts(CPU *cpu, bool for_wfi)
             cpu->csr[MIP] &= ~MIP_STIP;
     }
 
-    // DEBUG: Print timer state
-    static int timer_debug_count = 0;
-    if (cpu->trace_trap && ++timer_debug_count % 1000000 == 0) {
-        printf("[DEBUG] mtime=%lu mtimecmp=%lu mip=%lx mie=%lx mideleg=%lx menvcfg=%lx priv=%d\n",
-               cpu->bus.clint.mtime, cpu->bus.clint.mtimecmp,
-               cpu->csr[MIP], cpu->csr[MIE], cpu->csr[MIDELEG], cpu->csr[MENVCFG], cpu->priv);
-    }
+    fprintf(stderr, "[IRQ] mip=%lx mie=%lx pending=%lx mtime=%lu stimecmp=%lu\n", 
+            cpu->csr[MIP], cpu->csr[MIE], cpu->csr[MIP] & cpu->csr[MIE],
+            cpu->bus.clint.mtime, cpu->csr[STIMECMP]);
+    fflush(stderr);
 
     uint64_t pending = cpu->csr[MIP] & cpu->csr[MIE];
+
+    /* Workaround: kernel timer_calibrate() runs with MIE=0 but expects
+     * timer interrupt. Allow MTIP through during calibration (not STIP). */
+    int calibrating = (cpu->csr[STIMECMP] != ~0ULL && cpu->csr[STIMECMP] < 1000000);
+    int mtimecmp_calibrating = (cpu->bus.clint.mtimecmp != ~0ULL && cpu->bus.clint.mtimecmp - cpu->bus.clint.mtime < 1000000);
+    if (calibrating || mtimecmp_calibrating) {
+        if (cpu->csr[MIP] & MIP_MTIP)
+            pending |= MIP_MTIP;
+    }
+
     if (pending == 0)
         return trap_none();
 

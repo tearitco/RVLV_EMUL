@@ -1,23 +1,78 @@
-#include "cpu.h"
+/* 
+ * DTB Generation for RVEM
+ * AUTO-GENERATED from pieces/rvemu/dtb_topology.pdl
+ * DO NOT EDIT MANUALLY - Run scripts/generate_dtb.py to regenerate
+ */
 
-#include <stdio.h>
+#include "cpu.h"
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 
-#define FDT_MAGIC      0xd00dfeedu
+#define FDT_MAGIC      0xd00dfeed
 #define FDT_BEGIN_NODE 0x1u
 #define FDT_END_NODE   0x2u
 #define FDT_PROP       0x3u
 #define FDT_END        0x9u
 
+#define ADDRESS_CELLS    2
+#define SIZE_CELLS       2
+#define CPU_ADDRESS_CELLS 1
+#define CPU_SIZE_CELLS   0
+#define SOC_ADDRESS_CELLS 2
+#define SOC_SIZE_CELLS   2
+#define COMPATIBLE       "riscv-virtio,qemu"
+#define MODEL            "riscv-virtio,emulator"
+#define STDOUT_PATH      "/soc/uart@10000000"
+#define MEM_REG_HIGH     0
+#define MEM_REG_LOW      2147483648
+#define MEM_SIZE_HIGH    0
+#define MEM_SIZE_LOW     134217728
+#define TIMEBASE_FREQUENCY 10000000
+#define CPU_PHANDLE      2
+#define CLINT_REG0       0
+#define CLINT_REG1       33554432
+#define CLINT_REG2       0
+#define CLINT_REG3       65536
+#define CLINT_FREQ       100000000
+#define CLINT_IRQ0       2  /* CPU intc phandle */
+#define CLINT_IRQ1       3  /* MSIP */
+#define CLINT_IRQ2       2  /* CPU intc phandle */
+#define CLINT_IRQ3       7  /* MTIP */
+#define CPU_ISA        "rv64imafdcsu"
+#define CPU_MMU        "riscv,sv39"
+#define PLIC_REG0        0
+#define PLIC_REG1        201326592
+#define PLIC_REG2        0
+#define PLIC_REG3        67108864
+#define PLIC_NDEV        53
+#define PLIC_IRQ0        2
+#define PLIC_IRQ1        11
+#define PLIC_IRQ2        2
+#define PLIC_IRQ3        9
+#define PLIC_PHANDLE     3
+#define UART_REG0        0
+#define UART_REG1        268435456
+#define UART_REG2        0
+#define UART_REG3        256
+#define UART_SHIFT       0
+#define UART_WIDTH       1
+#define UART_FREQ        3686400
+#define UART_IRQ         10
+#define UART_PARENT      3
+#define VIO_REG0         0
+#define VIO_REG1         268439552
+#define VIO_REG2         0
+#define VIO_REG3         4096
+#define VIO_PARENT       3
+#define VIO_IRQ          1
+
 typedef struct {
     uint8_t *buf;
     uint32_t cap;
-    uint32_t struct_off;
-    uint32_t strings_off;
     uint32_t struct_len;
     uint32_t strings_len;
-    uint8_t *str;
+    char *str;
     uint32_t str_cap;
 } Fdt;
 
@@ -164,20 +219,20 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
     Fdt f = {};
     if (node_begin(&f, "") < 0)
         goto fail;
-    if (prop_u32(&f, "#address-cells", 2) < 0)
+    if (prop_u32(&f, "#address-cells", ADDRESS_CELLS) < 0)
         goto fail;
-    if (prop_u32(&f, "#size-cells", 2) < 0)
+    if (prop_u32(&f, "#size-cells", SIZE_CELLS) < 0)
         goto fail;
-    if (prop_str(&f, "compatible", "riscv-virtio,qemu") < 0)
+    if (prop_str(&f, "compatible", COMPATIBLE) < 0)
         goto fail;
-    if (prop_str(&f, "model", "riscv-virtio,emulator") < 0)
+    if (prop_str(&f, "model", MODEL) < 0)
         goto fail;
 
     if (node_begin(&f, "chosen") < 0)
         goto fail;
     if (prop_str(&f, "bootargs", bootargs ? bootargs : "console=ttyS0 earlycon") < 0)
         goto fail;
-    if (prop_str(&f, "stdout-path", "/soc/uart@10000000") < 0)
+    if (prop_str(&f, "stdout-path", STDOUT_PATH) < 0)
         goto fail;
     if (initrd_end > initrd_start) {
         uint32_t s[2] = { (uint32_t)(initrd_start >> 32), (uint32_t)initrd_start };
@@ -197,8 +252,8 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
     if (prop_str(&f, "device_type", "memory") < 0)
         goto fail;
     uint32_t memreg[4] = {
-        (uint32_t)(DRAM_BASE >> 32), (uint32_t)DRAM_BASE,
-        (uint32_t)(dram_size >> 32), (uint32_t)dram_size
+        (uint32_t)(MEM_REG_HIGH), (uint32_t)(MEM_REG_LOW),
+        (uint32_t)(MEM_SIZE_HIGH), (uint32_t)(MEM_SIZE_LOW)
     };
     if (prop_u32s(&f, "reg", memreg, 4) < 0)
         goto fail;
@@ -207,11 +262,11 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
 
     if (node_begin(&f, "cpus") < 0)
         goto fail;
-    if (prop_u32(&f, "#address-cells", 1) < 0)
+    if (prop_u32(&f, "#address-cells", CPU_ADDRESS_CELLS) < 0)
         goto fail;
-    if (prop_u32(&f, "#size-cells", 0) < 0)
+    if (prop_u32(&f, "#size-cells", CPU_SIZE_CELLS) < 0)
         goto fail;
-    if (prop_u32(&f, "timebase-frequency", 100000000) < 0)
+    if (prop_u32(&f, "timebase-frequency", TIMEBASE_FREQUENCY) < 0)
         goto fail;
     if (node_begin(&f, "cpu@0") < 0)
         goto fail;
@@ -225,9 +280,9 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
         goto fail;
     if (prop_str(&f, "compatible", "riscv") < 0)
         goto fail;
-    if (prop_str(&f, "riscv,isa", "rv64imafdcsu") < 0)
+    if (prop_str(&f, "riscv,isa", CPU_ISA) < 0)
         goto fail;
-    if (prop_str(&f, "mmu-type", "riscv,sv39") < 0)
+    if (prop_str(&f, "mmu-type", CPU_MMU) < 0)
         goto fail;
     if (node_begin(&f, "interrupt-controller") < 0)
         goto fail;
@@ -237,22 +292,7 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
         goto fail;
     if (prop_str(&f, "compatible", "riscv,cpu-intc") < 0)
         goto fail;
-    if (prop_u32(&f, "phandle", 2) < 0)
-        goto fail;
-    if (node_end(&f) < 0)
-        goto fail;
-    if (node_end(&f) < 0)
-        goto fail;
-    if (node_end(&f) < 0)
-        goto fail;
-
-    if (node_begin(&f, "cpu-map") < 0)
-        goto fail;
-    if (node_begin(&f, "cluster0") < 0)
-        goto fail;
-    if (node_begin(&f, "core0") < 0)
-        goto fail;
-    if (prop_u32(&f, "cpu", 1) < 0)
+    if (prop_u32(&f, "phandle", CPU_PHANDLE) < 0)
         goto fail;
     if (node_end(&f) < 0)
         goto fail;
@@ -263,32 +303,32 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
 
     if (node_begin(&f, "soc") < 0)
         goto fail;
-    if (prop_u32(&f, "#address-cells", 2) < 0)
+    if (prop_u32(&f, "#address-cells", SOC_ADDRESS_CELLS) < 0)
         goto fail;
-    if (prop_u32(&f, "#size-cells", 2) < 0)
+    if (prop_u32(&f, "#size-cells", SOC_SIZE_CELLS) < 0)
         goto fail;
     if (prop_str(&f, "compatible", "simple-bus") < 0)
         goto fail;
     if (prop_empty(&f, "ranges") < 0)
         goto fail;
 
+/* CLINT */
     if (node_begin(&f, "clint@2000000") < 0)
         goto fail;
-    const char *clint_compat[] = { "riscv,timer", "sifive,clint0" };
-    if (prop_str_array(&f, "compatible", clint_compat, 2) < 0)
+    if (prop_str(&f, "compatible", "sifive,clint0") < 0)
         goto fail;
     uint32_t clint_reg[4] = { 0, 0x2000000, 0, 0x10000 };
     if (prop_u32s(&f, "reg", clint_reg, 4) < 0)
         goto fail;
-    if (prop_u32(&f, "clock-frequency", 100000000) < 0)
+    if (prop_u32(&f, "clock-frequency", CLINT_FREQ) < 0)
         goto fail;
-    /* Connect CLINT timer interrupt (MTIP=7) and IPI (MSIP=3) to PLIC */
-    uint32_t clint_irq[4] = { 3, 7, 3, 3 };
+    uint32_t clint_irq[4] = { CPU_PHANDLE, 3, CPU_PHANDLE, 7 };
     if (prop_u32s(&f, "interrupts-extended", clint_irq, 4) < 0)
         goto fail;
     if (node_end(&f) < 0)
         goto fail;
 
+    /* PLIC */
     if (node_begin(&f, "plic@c000000") < 0)
         goto fail;
     if (prop_str(&f, "compatible", "sifive,plic-1.0.0") < 0)
@@ -297,21 +337,20 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
         goto fail;
     if (prop_u32(&f, "#interrupt-cells", 1) < 0)
         goto fail;
-    if (prop_u32(&f, "riscv,ndev", 0x35) < 0)
+    if (prop_u32(&f, "riscv,ndev", PLIC_NDEV) < 0)
         goto fail;
-    uint32_t plic_reg[4] = { 0, 0x0c000000, 0, 0x4000000 };
+    uint32_t plic_reg[4] = { PLIC_REG0, PLIC_REG1, PLIC_REG2, PLIC_REG3 };
     if (prop_u32s(&f, "reg", plic_reg, 4) < 0)
         goto fail;
-    uint32_t plic_irq[4] = { 2, 11, 2, 9 };
+    uint32_t plic_irq[4] = { PLIC_IRQ0, PLIC_IRQ1, PLIC_IRQ2, PLIC_IRQ3 };
     if (prop_u32s(&f, "interrupts-extended", plic_irq, 4) < 0)
         goto fail;
-    if (prop_u32(&f, "phandle", 3) < 0)
-        goto fail;
-    if (prop_u32(&f, "linux,phandle", 3) < 0)
+    if (prop_u32(&f, "phandle", PLIC_PHANDLE) < 0)
         goto fail;
     if (node_end(&f) < 0)
         goto fail;
 
+    /* UART */
     if (node_begin(&f, "uart@10000000") < 0)
         goto fail;
     if (prop_str(&f, "compatible", "ns16550a") < 0)
@@ -320,25 +359,23 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
         goto fail;
     if (prop_str(&f, "status", "okay") < 0)
         goto fail;
-    // Note: DTB only allows one "compatible" property with multiple strings
-    // The above sets it to "ns16550a" only. For multiple strings, we'd need
-    // to modify the prop_str to append, but let's keep it simple for now.
-    uint32_t uart_reg[4] = { 0, 0x10000000, 0, 0x100 };
+    uint32_t uart_reg[4] = { UART_REG0, UART_REG1, UART_REG2, UART_REG3 };
     if (prop_u32s(&f, "reg", uart_reg, 4) < 0)
         goto fail;
-    if (prop_u32(&f, "interrupt-parent", 3) < 0)
+    if (prop_u32(&f, "interrupt-parent", UART_PARENT) < 0)
         goto fail;
-    if (prop_u32(&f, "interrupts", 10) < 0)
+    if (prop_u32(&f, "interrupts", UART_IRQ) < 0)
         goto fail;
-    if (prop_u32(&f, "clock-frequency", 3686400) < 0)
+    if (prop_u32(&f, "clock-frequency", UART_FREQ) < 0)
         goto fail;
-    if (prop_u32(&f, "reg-shift", 0) < 0)
+    if (prop_u32(&f, "reg-shift", UART_SHIFT) < 0)
         goto fail;
-    if (prop_u32(&f, "reg-io-width", 1) < 0)
+    if (prop_u32(&f, "reg-io-width", UART_WIDTH) < 0)
         goto fail;
     if (node_end(&f) < 0)
         goto fail;
 
+    /* VirtIO MMIO */
     if (cpu->bus.virtio.present) {
         if (node_begin(&f, "virtio_mmio@10001000") < 0)
             goto fail;
@@ -348,12 +385,12 @@ int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t i
             goto fail;
         if (prop_empty(&f, "dma-coherent") < 0)
             goto fail;
-        uint32_t vio_reg[4] = { 0, 0x10001000, 0, 0x1000 };
+        uint32_t vio_reg[4] = { VIO_REG0, VIO_REG1, VIO_REG2, VIO_REG3 };
         if (prop_u32s(&f, "reg", vio_reg, 4) < 0)
             goto fail;
-        if (prop_u32(&f, "interrupt-parent", 3) < 0)
+        if (prop_u32(&f, "interrupt-parent", VIO_PARENT) < 0)
             goto fail;
-        if (prop_u32(&f, "interrupts", 1) < 0)
+        if (prop_u32(&f, "interrupts", VIO_IRQ) < 0)
             goto fail;
         fprintf(stderr, "[DTB] virtio_mmio node added\n");
         if (node_end(&f) < 0)

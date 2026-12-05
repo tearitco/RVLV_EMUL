@@ -1,0 +1,25 @@
+--- src/mmu.c
++++ src/mmu.c
+@@ -107,7 +108,21 @@ Trap cpu_mmu_translate(CPU *cpu, uint64_t va, int access, uint64_t *pa)
+     if (access != ACC_FETCH && (cpu->csr[MSTATUS] & MSTATUS_MPRV))
+         priv = (int)((cpu->csr[MSTATUS] >> 11) & 3);
+ 
+-    if (priv == PRIV_M) {
++    /* For instruction fetch, always use paging when SATP.MODE != 0 */
++    if (access == ACC_FETCH) {
++        uint64_t satp = cpu->csr[SATP];
++        uint64_t mode = satp >> 60;
++        if (mode == 0) {
++            *pa = va;
++            if (!cpu_pmp_ok(cpu, va, 1, access, priv))
++                return access_fault(access, va);
++            return trap_none();
++        }
++        if (mode != SATP_MODE_SV39)
++            return page_fault(access, va);
++        /* Fall through to page table walk */
++    } else if (priv == PRIV_M) {
++        /* M-mode data access: use physical addresses directly unless MPRV=1 */
+         *pa = va;
+         if (!cpu_pmp_ok(cpu, va, 1, access, PRIV_M))
+             return access_fault(access, va);

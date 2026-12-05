@@ -1,0 +1,101 @@
+# RVEM DTB Topology - Data-Driven Device Tree
+# TPM Principle: Data Over Code, File-Based IPC Primary
+# Source of truth for DTB generation - generates src/dtb.c
+
+<device_tree>
+    <metadata>
+        <compatible>riscv-virtio,qemu</compatible>
+        <model>riscv-virtio,emulator</model>
+        <address_cells>2</address_cells>
+        <size_cells>2</size_cells>
+    </metadata>
+
+    <chosen>
+        <bootargs>console=ttyS0 earlycon</bootargs>
+        <stdout-path>/soc/uart@10000000</stdout-path>
+    </chosen>
+
+    <memory>
+        <node_name>memory@80000000</node_name>
+        <device_type>memory</device_type>
+        <reg>0x0 0x80000000 0x0 0x8000000</reg>  # 128MB DRAM
+    </memory>
+
+    <cpus>
+        <address_cells>1</address_cells>
+        <size_cells>0</size_cells>
+        <timebase_frequency>10000000</timebase_frequency>
+
+        <cpu>
+            <node_name>cpu@0</node_name>
+            <phandle>1</phandle>
+            <device_type>cpu</device_type>
+            <reg>0</reg>
+            <status>okay</status>
+            <compatible>riscv</compatible>
+            <isa>rv64imafdcsu</isa>
+            <mmu_type>riscv,sv39</mmu_type>
+
+            <interrupt_controller>
+                <interrupt_controller/>
+                <phandle>2</phandle>
+                <cells>1</cells>
+                <compatible>riscv,cpu-intc</compatible>
+            </interrupt_controller>
+        </cpu>
+    </cpus>
+
+    <soc>
+        <address_cells>2</address_cells>
+        <size_cells>2</size_cells>
+        <compatible>simple-bus</compatible>
+        <ranges/>
+
+        <!-- CLINT: Timer/IPI - routed through PLIC -->
+        <clint>
+            <node_name>clint@2000000</node_name>
+            <compatible>riscv,timer</compatible>
+            <compatible>sifive,clint0</compatible>
+            <reg>0x0 0x2000000 0x0 0x10000</reg>
+            <clock_frequency>100000000</clock_frequency>
+            <interrupts_extended>3 7 3 3</interrupts_extended>
+        </clint>
+
+        <!-- PLIC: Platform-Level Interrupt Controller -->
+        <plic>
+            <node_name>plic@c000000</node_name>
+            <compatible>sifive,plic-1.0.0</compatible>
+            <interrupt_controller/>
+            <cells>1</cells>
+            <ndev>0x35</ndev>
+            <reg>0x0 0x0c000000 0x0 0x4000000</reg>
+            <interrupts_extended>2 11 2 9</interrupts_extended>
+            <phandle>3</phandle>
+        </plic>
+
+        <!-- UART: ns16550a compatible -->
+        <uart>
+            <node_name>uart@10000000</node_name>
+            <compatible>ns16550a</compatible>
+            <device_type>serial</device_type>
+            <status>okay</status>
+            <reg>0x0 0x10000000 0x0 0x100</reg>
+            <interrupt_parent>3</interrupt_parent>
+            <interrupts>10</interrupts>
+            <clock_frequency>3686400</clock_frequency>
+            <reg_shift>0</reg_shift>
+            <reg_io_width>1</reg_io_width>
+        </uart>
+
+        <!-- VirtIO MMIO -->
+        <virtio_mmio>
+            <node_name>virtio_mmio@10001000</node_name>
+            <compatible>virtio,mmio</compatible>
+            <status>okay</status>
+            <dma_coherent/>
+            <reg>0x0 0x10001000 0x0 0x1000</reg>
+            <interrupt_parent>3</interrupt_parent>
+            <interrupts>1</interrupts>
+        </virtio_mmio>
+    </soc>
+</device_tree>

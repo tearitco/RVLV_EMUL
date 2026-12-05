@@ -1,4 +1,5 @@
 #include "cpu.h"
+#include <stdio.h>
 
 #include <string.h>
 
@@ -106,7 +107,21 @@ Trap cpu_mmu_translate(CPU *cpu, uint64_t va, int access, uint64_t *pa)
     if (access != ACC_FETCH && (cpu->csr[MSTATUS] & MSTATUS_MPRV))
         priv = (int)((cpu->csr[MSTATUS] >> 11) & 3);
 
-    if (priv == PRIV_M) {
+    /* For instruction fetch, always use paging when SATP.MODE != 0 */
+    if (access == ACC_FETCH) {
+        uint64_t satp = cpu->csr[SATP];
+        uint64_t mode = satp >> 60;
+        if (mode == 0) {
+            *pa = va;
+            if (!cpu_pmp_ok(cpu, va, 1, access, priv))
+                return access_fault(access, va);
+            return trap_none();
+        }
+        if (mode != SATP_MODE_SV39)
+            return page_fault(access, va);
+        /* Fall through to page table walk */
+    } else if (priv == PRIV_M) {
+        /* M-mode data access: use physical addresses directly unless MPRV=1 */
         *pa = va;
         if (!cpu_pmp_ok(cpu, va, 1, access, PRIV_M))
             return access_fault(access, va);
@@ -126,14 +141,18 @@ Trap cpu_mmu_translate(CPU *cpu, uint64_t va, int access, uint64_t *pa)
 
     uint64_t sign = va & (1ull << 38);
     uint64_t high = va >> 39;
-    if ((sign && high != 0x1ffffffull) || (!sign && high != 0))
+    if ((sign && (high & 0x1ffffffull) != 0x1ffffffull) || (!sign && (high & 0x1ffffffull) != 0))
         return page_fault(access, va);
 
+    /* VPN extraction for Sv39 uses bits 12-50 of the 64-bit sign-extended virtual address.
+     * VPN[0] = bits 12-20, VPN[1] = bits 21-29, VPN[2] = bits 30-38. */
     uint64_t vpn[3] = {
         (va >> 12) & 0x1ff,
         (va >> 21) & 0x1ff,
         (va >> 30) & 0x1ff,
     };
+    /* Mask to 39 bits for Sv39 (bits 0-38) for page offset calculation. */
+    uint64_t va_39 = va & ((1ull << 39) - 1);
     uint64_t a = (satp & ((1ull << 44) - 1)) * PAGE_SIZE;
     uint64_t pte = 0;
     int level = 2;
@@ -148,6 +167,8 @@ Trap cpu_mmu_translate(CPU *cpu, uint64_t va, int access, uint64_t *pa)
         int r = (int)((pte >> 1) & 1);
         int w = (int)((pte >> 2) & 1);
         int x = (int)((pte >> 3) & 1);
+        fprintf(stderr, "[MMU_WALK] va=0x%lx level=%d pte_addr=0x%lx pte=0x%lx v=%d r=%d w=%d x=%d\n", va, level, pte_addr, pte, v, r, w, x);
+        fflush(stderr);
         if (!v || (w && !r))
             return page_fault(access, va);
         if (r || x)
@@ -202,11 +223,11 @@ Trap cpu_mmu_translate(CPU *cpu, uint64_t va, int access, uint64_t *pa)
     uint64_t ppn = (pte >> 10) & 0x0fffffffffffull;
     uint64_t pa_out;
     if (level == 0)
-        pa_out = (ppn << 12) | (va & 0xfff);
+        pa_out = (ppn << 12) | (va_39 & 0xfff);
     else if (level == 1)
-        pa_out = (ppn << 12) | (va & 0x1fffff);
+        pa_out = (ppn << 12) | (va_39 & 0x1fffff);
     else
-        pa_out = (ppn << 12) | (va & 0x3fffffff);
+        pa_out = (ppn << 12) | (va_39 & 0x3fffffff);
 
     if (!cpu_pmp_ok(cpu, pa_out, 1, access, priv))
         return access_fault(access, va);
@@ -270,4 +291,101 @@ Trap cpu_store(CPU *cpu, uint64_t addr, uint64_t bits, uint64_t value)
     if (t.taken)
         t.tval = addr;
     return t;
+}
+
+/* Set up identity page tables for low and high canonical addresses.
+ * Maps low canonical 0x0..0xffffffff and high canonical 0xffffffff80000000..0xffffffffffffffff
+ * to physical DRAM_BASE..DRAM_BASE+4GB. Returns page table root physical address. */
+uint64_t mmu_setup_identity_page_tables(CPU *cpu)
+{
+    DRAM *dram = &cpu->bus.dram;
+    uint64_t pt_l2 = dram_alloc(dram, PAGE_SIZE, PAGE_SIZE);
+    if (!pt_l2)
+        return 0;
+
+    /* Zero the L2 page table */
+    memset(dram->mem + (pt_l2 - DRAM_BASE), 0, PAGE_SIZE);
+
+    /* Shared L1 for low canonical VPN[2]=0,1,4..255 (maps physical 0..1GB, 1GB..2GB, 4GB..256GB) */
+    uint64_t pt_l1_shared = dram_alloc(dram, PAGE_SIZE, PAGE_SIZE);
+    if (!pt_l1_shared)
+        return 0;
+    memset(dram->mem + (pt_l1_shared - DRAM_BASE), 0, PAGE_SIZE);
+    uint64_t *l1_shared_entries = (uint64_t *)(dram->mem + (pt_l1_shared - DRAM_BASE));
+    for (int i = 0; i < 512; i++) {
+        uint64_t pa = ((uint64_t)i << 21);
+        l1_shared_entries[i] = (pa >> 2) | 0xf; /* PPN | V|R|W|X */
+    }
+
+    uint64_t *l2_entries = (uint64_t *)(dram->mem + (pt_l2 - DRAM_BASE));
+    /* VPN[2]=0 and 1: first 2GB via shared L1 (physical 0..2GB) */
+    for (int vpn2 = 0; vpn2 < 2; vpn2++) {
+        l2_entries[vpn2] = ((pt_l1_shared >> 2) | 0x1); /* V=1, points to shared L1 */
+    }
+
+    /* VPN[2]=2: kernel early boot region (2GB..3GB) - dedicated L1 for identity map */
+    uint64_t pt_l1_vpn2_2 = dram_alloc(dram, PAGE_SIZE, PAGE_SIZE);
+    if (!pt_l1_vpn2_2)
+        return 0;
+    memset(dram->mem + (pt_l1_vpn2_2 - DRAM_BASE), 0, PAGE_SIZE);
+    uint64_t *l1_vpn2_2_entries = (uint64_t *)(dram->mem + (pt_l1_vpn2_2 - DRAM_BASE));
+    for (int i = 0; i < 512; i++) {
+        uint64_t pa = (2ull << 30) + ((uint64_t)i << 21); /* 2GB + i*2MiB */
+        l1_vpn2_2_entries[i] = (pa >> 2) | 0xf;
+    }
+    l2_entries[2] = ((pt_l1_vpn2_2 >> 2) | 0x1);
+
+    /* VPN[2]=3: 3GB..4GB - dedicated L1 */
+    uint64_t pt_l1_vpn2_3 = dram_alloc(dram, PAGE_SIZE, PAGE_SIZE);
+    if (!pt_l1_vpn2_3)
+        return 0;
+    memset(dram->mem + (pt_l1_vpn2_3 - DRAM_BASE), 0, PAGE_SIZE);
+    uint64_t *l1_vpn2_3_entries = (uint64_t *)(dram->mem + (pt_l1_vpn2_3 - DRAM_BASE));
+    for (int i = 0; i < 512; i++) {
+        uint64_t pa = (3ull << 30) + ((uint64_t)i << 21); /* 3GB + i*2MiB */
+        l1_vpn2_3_entries[i] = (pa >> 2) | 0xf;
+    }
+    l2_entries[3] = ((pt_l1_vpn2_3 >> 2) | 0x1);
+
+    /* VPN[2]=4..255: remaining low canonical via shared L1 (physical 4GB..256GB) */
+    for (int vpn2 = 4; vpn2 < 256; vpn2++) {
+        l2_entries[vpn2] = ((pt_l1_shared >> 2) | 0x1);
+    }
+
+    /* High canonical (VPN[2] = 0x100..0x1ff):
+     * Linux kernel uses high canonical starting at 0xffffffff80000000 (39-bit: 0x7f80000000, VPN[2]=510).
+     * Map VPN[2]=510,511 to physical 2GB..4GB (kernel region).
+     * Other high canonical VPN[2] values (256..509) map to high physical (not used by kernel). */
+    for (int vpn2 = 256; vpn2 < 512; vpn2++) {
+        uint64_t pt_l1_high = dram_alloc(dram, PAGE_SIZE, PAGE_SIZE);
+        if (!pt_l1_high)
+            return 0;
+        memset(dram->mem + (pt_l1_high - DRAM_BASE), 0, PAGE_SIZE);
+        uint64_t *l1_high_entries = (uint64_t *)(dram->mem + (pt_l1_high - DRAM_BASE));
+        uint64_t base_pa;
+        if (vpn2 >= 510) {
+            base_pa = DRAM_BASE + ((uint64_t)(vpn2 - 510) << 30);
+        } else {
+            base_pa = DRAM_BASE + ((uint64_t)(vpn2 - 256) << 30);
+        }
+        for (int i = 0; i < 512; i++) {
+            uint64_t pa = base_pa + ((uint64_t)i << 21);
+            l1_high_entries[i] = (pa >> 2) | 0xf;
+        }
+        l2_entries[vpn2] = ((pt_l1_high >> 2) | 0x1);
+    }
+
+    /* SATP: mode=SV39 (8), ASID=0, PPN=pt_l2>>12 */
+    return (8ull << 60) | (pt_l2 >> 12);
+}
+
+/* Exported aliases for compatibility */
+uint64_t mmu_setup_page_tables(CPU *cpu)
+{
+    return mmu_setup_identity_page_tables(cpu);
+}
+
+uint64_t mmu_setup_kernel_page_table(CPU *cpu)
+{
+    return mmu_setup_identity_page_tables(cpu);
 }

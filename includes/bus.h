@@ -22,6 +22,10 @@ typedef struct BUS {
     int fpga_loaded;
     int test_exit;
     int test_code;
+    /* File-backed memory system */
+    char *dram_file;
+    char *stack_file;
+    char *ledger_file;
 } BUS;
 
 int bus_init(BUS *bus, uint64_t dram_size, const char *disk_path, int virtio_legacy);

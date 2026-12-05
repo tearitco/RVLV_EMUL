@@ -84,9 +84,12 @@ uint64_t syscall_handle(CPU *cpu, uint64_t a7, uint64_t a0, uint64_t a1, uint64_
                         uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6);
 
 int load_image(CPU *cpu, const char *path, uint64_t default_addr, uint64_t *entry_out,
-               uint64_t *size_out);
+                uint64_t *size_out);
 int generate_dtb(CPU *cpu, uint64_t dram_size, uint64_t initrd_start, uint64_t initrd_end,
                  const char *bootargs, uint64_t dest, uint64_t *dtb_size);
+uint64_t mmu_setup_identity_page_tables(CPU *cpu);
+uint64_t mmu_setup_kernel_page_table(CPU *cpu);
+uint64_t mmu_setup_page_tables(CPU *cpu);
 int selftest(void);
 
 #endif

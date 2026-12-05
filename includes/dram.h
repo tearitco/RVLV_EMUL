@@ -8,6 +8,7 @@
 typedef struct DRAM {
     uint8_t *mem;
     uint64_t size;
+    uint64_t alloc_ptr;
 } DRAM;
 
 int dram_init(DRAM *dram, uint64_t size);
@@ -20,5 +21,7 @@ int dram_fill(DRAM *dram, uint64_t addr, uint8_t val, uint64_t n);
 /* Fast variants: caller must ensure addr is in DRAM range */
 Trap dram_load_fast(DRAM *dram, uint64_t addr, uint64_t bits, uint64_t *out);
 Trap dram_store_fast(DRAM *dram, uint64_t addr, uint64_t bits, uint64_t value);
+/* Allocate aligned memory from DRAM (simple bump allocator from end) */
+uint64_t dram_alloc(DRAM *dram, uint64_t size, uint64_t align);
 
 #endif

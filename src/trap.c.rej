@@ -1,0 +1,29 @@
+--- src/trap.c
++++ src/trap.c
+@@ -13,12 +13,10 @@ void take_trap(CPU *cpu, Trap t)
+                 t.interrupt ? "irq" : "ex", t.cause, cpu->pc, t.tval, cpu->priv);
+     }
+     uint64_t cause = t.cause;
+-    int dest = PRIV_M;
+-    if (cpu->priv != PRIV_M) {
+-        uint64_t deleg = t.interrupt ? cpu->csr[MIDELEG] : cpu->csr[MEDELEG];
+-        if ((deleg >> cause) & 1)
+-            dest = PRIV_S;
+-    }
++    uint64_t deleg = t.interrupt ? cpu->csr[MIDELEG] : cpu->csr[MEDELEG];
++    int dest = ((deleg >> cause) & 1) ? PRIV_S : PRIV_M;
++    fprintf(stderr, "[TRAP] dest=%d new_pc=%lx priv=%d\n", dest, (dest == PRIV_S) ? (cpu->csr[STVEC] & ~3ull) : (cpu->csr[MTVEC] & ~3ull), cpu->priv);
++    fflush(stderr);
+ 
+     uint64_t epc = cpu->pc;
+     uint64_t cause_w = t.interrupt ? (cause | (1ull << 63)) : cause;
+@@ -65,6 +63,9 @@ static int irq_enabled(CPU *cpu, uint64_t irqbit, int irq, bool for_wfi)
+     if (delegated) {
+         if (cpu->priv > PRIV_S)
+             return 0;
++        /* Force SIE=1 for S-mode to ensure interrupts are enabled */
++        if (cpu->priv == PRIV_S)
++            cpu->csr[MSTATUS] |= MSTATUS_SIE;
+         if (!for_wfi && cpu->priv == PRIV_S && (cpu->csr[MSTATUS] & MSTATUS_SIE) == 0)
+             return 0;
+         return 1;

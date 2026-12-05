@@ -109,7 +109,7 @@ static inline void jit_emit_mov_reg_disp32(jit_module_t *m, int dst, int base, i
 {
     jit_emit_byte(m, jit_rex(dst, base));
     jit_emit_byte(m, 0x8B);
-    jit_emit_byte(m, 0x40 | ((dst & 7) << 3) | (base & 7));  /* mod=10, disp32 */
+    jit_emit_byte(m, 0x80 | ((dst & 7) << 3) | (base & 7));  /* mod=10, disp32 */
     jit_emit_u32(m, (uint32_t)disp);
 }
 
@@ -126,7 +126,8 @@ static inline void jit_emit_mov_disp32_reg(jit_module_t *m, int base, int32_t di
 static inline void jit_emit_add_reg_reg(jit_module_t *m, int dst, int src)
 {
     jit_emit_byte(m, jit_rex(dst, src));
-    jit_emit_byte(m, 0x01 | ((dst & 7) << 3) | (src & 7));
+    jit_emit_byte(m, 0x01);
+    jit_emit_byte(m, 0xC0 | ((src & 7) << 3) | (dst & 7));  /* mod=11, reg=src, r/m=dst */
 }
 
 /* ADD [r64 + disp32], r64 */
@@ -141,42 +142,48 @@ static inline void jit_emit_add_disp32_reg(jit_module_t *m, int base, int32_t di
 static inline void jit_emit_sub_reg_reg(jit_module_t *m, int dst, int src)
 {
     jit_emit_byte(m, jit_rex(dst, src));
-    jit_emit_byte(m, 0x29 | ((dst & 7) << 3) | (src & 7));
+    jit_emit_byte(m, 0x29);
+    jit_emit_byte(m, 0xC0 | ((src & 7) << 3) | (dst & 7));  /* mod=11, reg=src, r/m=dst */
 }
 
 /* XOR r64, r64 (two-operand: dst ^= src) */
 static inline void jit_emit_xor_reg_reg(jit_module_t *m, int dst, int src)
 {
     jit_emit_byte(m, jit_rex(dst, src));
-    jit_emit_byte(m, 0x31 | ((dst & 7) << 3) | (src & 7));
+    jit_emit_byte(m, 0x31);
+    jit_emit_byte(m, 0xC0 | ((src & 7) << 3) | (dst & 7));  /* mod=11, reg=src, r/m=dst */
 }
 
 /* XOR r64, r64 (single-operand: reg ^= reg, for zeroing) */
 static inline void jit_emit_xor_reg_self(jit_module_t *m, int reg)
 {
     jit_emit_byte(m, jit_rex(reg, reg));
-    jit_emit_byte(m, 0x31 | ((reg & 7) << 3) | (reg & 7));
+    jit_emit_byte(m, 0x31);
+    jit_emit_byte(m, 0xC0 | ((reg & 7) << 3) | (reg & 7));  /* mod=11, reg=reg, r/m=reg */
 }
 
 /* OR r64, r64 */
 static inline void jit_emit_or_reg_reg(jit_module_t *m, int dst, int src)
 {
     jit_emit_byte(m, jit_rex(dst, src));
-    jit_emit_byte(m, 0x09 | ((dst & 7) << 3) | (src & 7));
+    jit_emit_byte(m, 0x09);
+    jit_emit_byte(m, 0xC0 | ((src & 7) << 3) | (dst & 7));  /* mod=11, reg=src, r/m=dst */
 }
 
 /* AND r64, r64 */
 static inline void jit_emit_and_reg_reg(jit_module_t *m, int dst, int src)
 {
     jit_emit_byte(m, jit_rex(dst, src));
-    jit_emit_byte(m, 0x21 | ((dst & 7) << 3) | (src & 7));
+    jit_emit_byte(m, 0x21);
+    jit_emit_byte(m, 0xC0 | ((src & 7) << 3) | (dst & 7));  /* mod=11, reg=src, r/m=dst */
 }
 
-/* CMP r64, r64 */
+/* CMP r64, r64  (computes b - a, sets flags) */
 static inline void jit_emit_cmp_reg_reg(jit_module_t *m, int a, int b)
 {
     jit_emit_byte(m, jit_rex(a, b));
-    jit_emit_byte(m, 0x39 | ((a & 7) << 3) | (b & 7));
+    jit_emit_byte(m, 0x39);
+    jit_emit_byte(m, 0xC0 | ((a & 7) << 3) | (b & 7));  /* mod=11, reg=a, r/m=b */
 }
 
 /* CMP r64, imm32 (sign-extended) */

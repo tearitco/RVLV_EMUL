@@ -1,0 +1,19 @@
+--- a/drivers/irqchip/irq-riscv-intc.c
++++ b/drivers/irqchip/irq-riscv-intc.c
+@@ -245,6 +245,22 @@ static int __init riscv_intc_init(struct device_node *node,
+ }
+ 
+ IRQCHIP_DECLARE(riscv, "riscv,cpu-intc", riscv_intc_init);
++IRQCHIP_DECLARE(riscv_dt, "riscv,cpu-intc", riscv_intc_init_dt);
+ 
++static int __init riscv_intc_init_dt(struct device_node *node)
++{
++	pr_info("riscv-intc: probing node %pOF\n", node);
++	return riscv_intc_init(node, NULL);
++}
++
+ IRQCHIP_DECLARE(andes, "andestech,cpu-intc", riscv_intc_init);
+ 
+ #ifdef CONFIG_ACPI
+EOF
+cat /tmp/kernel_intc_fix.patch

@@ -7,6 +7,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+__attribute__((constructor)) static void cpu_init_debug(void) {
+    write(2, "[CPU_INIT] cpu.c loaded\n", 23);
+}
 
 #define MISA_VALUE ((2ULL << 62) | (1ULL << 0) | (1ULL << 2) | (1ULL << 3) | \
                     (1ULL << 5) | (1ULL << 8) | (1ULL << 12) | (1ULL << 18) | \
@@ -374,7 +380,7 @@ Trap cpu_fetch(CPU *cpu, uint32_t *inst, int *ilen)
         return trap_ex(EX_INST_MISALIGNED, cpu->pc);
     uint64_t pa = cpu->pc;
     Trap t;
-    if (!(cpu->priv == PRIV_M || (cpu->csr[SATP] >> 60) == 0)) {
+    if ((cpu->csr[SATP] >> 60) != 0) {
         t = cpu_mmu_translate(cpu, cpu->pc, ACC_FETCH, &pa);
         if (t.taken) {
             t.tval = cpu->pc;
@@ -382,7 +388,7 @@ Trap cpu_fetch(CPU *cpu, uint32_t *inst, int *ilen)
         }
     }
     uint64_t lo = 0;
-    if (!(cpu->priv == PRIV_M || (cpu->csr[SATP] >> 60) == 0))
+    if ((cpu->csr[SATP] >> 60) != 0)
         t = bus_load(&cpu->bus, pa, 16, &lo);
     else
         t = dram_load(&cpu->bus.dram, pa, 16, &lo);
@@ -395,7 +401,7 @@ Trap cpu_fetch(CPU *cpu, uint32_t *inst, int *ilen)
     }
     if (cpu->pc & 2) {
         uint64_t pa2 = pa + 2;
-        if (!(cpu->priv == PRIV_M || (cpu->csr[SATP] >> 60) == 0)) {
+        if ((cpu->csr[SATP] >> 60) != 0) {
             t = cpu_mmu_translate(cpu, cpu->pc + 2, ACC_FETCH, &pa2);
             if (t.taken) {
                 t.tval = cpu->pc;
@@ -403,7 +409,7 @@ Trap cpu_fetch(CPU *cpu, uint32_t *inst, int *ilen)
             }
         }
         uint64_t hi = 0;
-        if (!(cpu->priv == PRIV_M || (cpu->csr[SATP] >> 60) == 0))
+        if ((cpu->csr[SATP] >> 60) != 0)
             t = bus_load(&cpu->bus, pa2, 16, &hi);
         else
             t = dram_load(&cpu->bus.dram, pa2, 16, &hi);
@@ -414,7 +420,7 @@ Trap cpu_fetch(CPU *cpu, uint32_t *inst, int *ilen)
         return trap_none();
     }
     uint64_t w = 0;
-    if (!(cpu->priv == PRIV_M || (cpu->csr[SATP] >> 60) == 0))
+    if ((cpu->csr[SATP] >> 60) != 0)
         t = bus_load(&cpu->bus, pa, 32, &w);
     else
         t = dram_load(&cpu->bus.dram, pa, 32, &w);
@@ -1041,6 +1047,19 @@ Trap cpu_execute(CPU *cpu, uint32_t inst, int ilen)
 
 int cpu_step(CPU *cpu)
 {
+    write(2, "[STEP_HERE]\n", 11);
+    write(2, "[STEP]\n", 7);
+    int fd = open("./cpu_step.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) {
+        char errbuf[128];
+        int errlen = snprintf(errbuf, sizeof(errbuf), "[STEP_OPEN_FAIL] errno=%d\n", errno);
+        write(2, errbuf, errlen);
+    } else {
+        char buf[128];
+        int len = snprintf(buf, sizeof(buf), "[STEP] pc=%lx irq_div=%lu\n", cpu->pc, cpu->irq_div);
+        write(fd, buf, len);
+        close(fd);
+    }
     cpu->regs[0] = 0;
     cpu->irq_div++;
     int timer_overdue = 0;
@@ -1048,6 +1067,8 @@ int cpu_step(CPU *cpu)
         /* Fast path: skip interrupt check when nothing is globally enabled */
         uint64_t mie = cpu->csr[MIE];
         uint64_t mstatus = cpu->csr[MSTATUS];
+        fprintf(stderr, "[IRQ_CHECK] pc=%lx irq_div=%lu mie=%lx mstatus=%lx\n", cpu->pc, cpu->irq_div, mie, mstatus);
+        fflush(stderr);
         if (mie != 0 || (mstatus & (MSTATUS_MIE | MSTATUS_SIE)) != 0) {
             Trap irq = check_interrupts(cpu, false);
             if (irq.taken) {
@@ -1072,15 +1093,18 @@ int cpu_step(CPU *cpu)
         if (ff_cooldown > 0) {
             ff_cooldown--;
         } else if ((cpu->csr[MENVCFG] & MENVCFG_STCE) &&
-            (cpu->csr[MIDELEG] & MIP_STIP) &&
             (cpu->csr[MIP] & MIP_STIP) == 0 &&
             (cpu->csr[MSTATUS] & MSTATUS_SPP) != 0 &&  /* in S-mode */
-            cpu->csr[STIMECMP] - cpu->bus.clint.mtime > 10) {
+            cpu->csr[STIMECMP] != ~0ULL &&
+            cpu->csr[STIMECMP] - cpu->bus.clint.mtime > 10 &&
+            cpu->csr[STIMECMP] < 1000000) {  /* Only fast-forward calibration (short deadlines) */
             uint64_t before = cpu->bus.clint.mtime;
             uint64_t target = cpu->csr[STIMECMP];
-            if (target == ~0ULL) target = cpu->bus.clint.mtime + 100000000;  // calibration: jump 100ms
+            /* clint_tick scales by tick_per_instr_num/tick_per_instr_den (~42.55)
+             * so we need to divide the desired delta by the scaling factor */
             uint64_t delta = target - cpu->bus.clint.mtime;
-            clint_tick(&cpu->bus.clint, delta);
+            uint64_t scaled_delta = (delta * cpu->bus.clint.tick_per_instr_den) / cpu->bus.clint.tick_per_instr_num;
+            clint_tick(&cpu->bus.clint, scaled_delta);
             cpu->cycle_counter += delta;
             cpu->csr[MIP] |= MIP_STIP;
             ff_cooldown = 100;
@@ -1089,20 +1113,12 @@ int cpu_step(CPU *cpu)
                 fprintf(stderr, "[FF] mtime %lu -> %lu stimecmp=%lu priv=%d\n",
                         before, cpu->bus.clint.mtime, cpu->csr[STIMECMP], cpu->priv);
         }
-        if (++ff_dbg % 1000000 == 0)
-            fprintf(stderr, "[FFDBG] menvcfg=%lx mideleg=%lx mie=%lx mip=%lx sie=%d stimecmp=%lx mtime=%lx diff=%lx cooldown=%d\n",
-                    cpu->csr[MENVCFG], cpu->csr[MIDELEG], cpu->csr[MIE], cpu->csr[MIP],
-                    (int)((cpu->csr[MSTATUS] >> 1) & 1),
-                    cpu->csr[STIMECMP], cpu->bus.clint.mtime,
-                    cpu->csr[STIMECMP] - cpu->bus.clint.mtime,
-                    ff_cooldown);
         /* If a delegated timer just fired, check interrupts immediately.
          * irq_enabled() will handle SIE gating properly. */
         if ((cpu->csr[MIP] & MIP_STIP) &&
             (cpu->csr[MIDELEG] & MIP_STIP) &&
             (cpu->csr[MIE] & MIP_STIP))
             timer_overdue = 1;
-    }
     if (timer_overdue) {
         Trap irq = check_interrupts(cpu, false);
         if (irq.taken) {
@@ -1112,6 +1128,8 @@ int cpu_step(CPU *cpu)
         }
     }
 
+    /* Loop accelerator: DISABLED - was causing misfires */
+    if (0) {
     /* Loop accelerator: detect tight loops (recent PCs cycling within a small
      * window) and fast-forward simulated time to the next timer event. This lets
      * time-based busy-wait loops (mdelay, udelay, calibration) exit without
@@ -1125,7 +1143,7 @@ int cpu_step(CPU *cpu)
             if (cpu->loop_hist[i] < lo) lo = cpu->loop_hist[i];
             if (cpu->loop_hist[i] > hi) hi = cpu->loop_hist[i];
         }
-if (hi - lo < 4096ull) {
+        if (hi - lo < 4096ull) {
             cpu->loop_count++;
             if (cpu->loop_count > 16ull) {
                 uint64_t now = cpu->bus.clint.mtime;
@@ -1184,6 +1202,8 @@ if (hi - lo < 4096ull) {
         } else {
             cpu->loop_count = 0;
         }
+    }
+    }
     }
 
     if (cpu->wfi) {
@@ -1469,6 +1489,16 @@ int load_image(CPU *cpu, const char *path, uint64_t default_addr, uint64_t *entr
             if (ph.p_type != 1)
                 continue;
             uint64_t pa = ph.p_paddr ? ph.p_paddr : ph.p_vaddr;
+            /* If p_paddr is a kernel physical offset (< DRAM_BASE), translate to absolute */
+            if (pa && pa < DRAM_BASE) {
+                pa = DRAM_BASE + pa;
+            }
+            /* If using virtual address (high canonical), translate to physical */
+            if (pa >= 0xffffffff80000000ull) {
+                pa = DRAM_BASE + (pa - 0xffffffff80000000ull);
+            }
+            fprintf(stderr, "[ELF_LOAD] ph.p_paddr=0x%lx ph.p_vaddr=0x%lx pa=0x%lx memsz=0x%lx\n", ph.p_paddr, ph.p_vaddr, pa, ph.p_memsz);
+            fflush(stderr);
             if (ph.p_filesz > ph.p_memsz || ph.p_offset > size ||
                 ph.p_filesz > size - ph.p_offset) {
                 free(buf);

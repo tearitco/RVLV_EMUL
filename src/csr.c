@@ -104,9 +104,19 @@ void csr_write_raw(CPU *cpu, uint32_t addr, uint64_t value)
         cpu->csr[FCSR] = value & 0xff;
         cpu->csr[MSTATUS] = mstatus_legal(cpu->csr[MSTATUS] | MSTATUS_FS_DIRTY);
         break;
-    case SATP:
-        cpu->csr[SATP] = value;
+    case SATP: {
+        /* Allow kernel to write its own page table pointer.
+         * The kernel sets up its own page tables (trampoline_pg_dir, swapper_pg_dir)
+         * during boot and writes SATP to activate them. Trust the kernel. */
+        uint64_t ppn = value & 0xFFFFFFFFFFFFFull;
+        uint64_t pt_addr = ppn << 12;
+        if (pt_addr >= DRAM_BASE && pt_addr < DRAM_BASE + cpu->bus.dram.size) {
+            cpu->csr[SATP] = value;
+            break;
+        }
+        fprintf(stderr, "[CSR] Ignored SATP write to %lx (PT addr %lx out of DRAM range), keeping emulator SATP=%lx\n", value, pt_addr, cpu->csr[SATP]);
         break;
+    }
     case MEPC:
     case SEPC:
         cpu->csr[addr] = value & ~1ull;

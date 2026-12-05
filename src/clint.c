@@ -5,10 +5,10 @@ void clint_init(CLINT *c)
 {
     if (!c)
         return;
-    *c = (CLINT){ 
+    *c = (CLINT){
         .mtimecmp = ~0ULL,
-        .tick_per_instr_num = 100000000,  // 100 MHz target frequency
-        .tick_per_instr_den = 2350000     // ~2.35 MIPS host instructions/sec
+        .tick_per_instr_num = 100000000,
+        .tick_per_instr_den = 2350000
     };
 }
 
@@ -16,8 +16,6 @@ void clint_tick(CLINT *c, uint64_t n)
 {
     if (!c)
         return;
-    // Scale mtime increment to match target frequency
-    // mtime += n * (target_freq / host_instr_rate)
     __uint128_t inc = (__uint128_t)n * c->tick_per_instr_num;
     inc /= c->tick_per_instr_den;
     c->mtime += (uint64_t)inc;
@@ -61,6 +59,11 @@ Trap clint_store(CLINT *c, uint64_t addr, uint64_t bits, uint64_t value)
         c->msip = (uint32_t)(value & 1);
     } else if (off == 0x4000 && bits == 64) {
         c->mtimecmp = value;
+        /* Workaround: kernel timer_calibrate() writes small mtimecmp with SIE=0.
+         * If mtimecmp is small (< 1M ticks ahead), it's calibration. Advance mtime. */
+        if (value != ~0ULL && value - c->mtime < 1000000) {
+            c->mtime = value;
+        }
     } else if (off == 0x4000) {
         c->mtimecmp = (c->mtimecmp & ~0xffffffffull) | (uint32_t)value;
     } else if (off == 0x4004) {

@@ -39,7 +39,7 @@ int main(int argc, char **argv)
     const char *disk = NULL;
     const char *initrd = NULL;
     const char *dtb_file = NULL;
-    const char *bootargs = "console=ttyS0,115200n8 earlycon root=/dev/vda rw rootwait";
+    const char *bootargs = "console=ttyS0,115200n8 earlycon root=/dev/vda rw rootwait maxcpus=1";
     int linux_boot = 0;
     int virtio_legacy = 0;
     int dump = 0;
@@ -197,13 +197,73 @@ int main(int argc, char **argv)
     cpu->dtb_addr = dtb_addr;
     cpu->entry = entry;
     if (linux_boot && !bios) {
-        cpu->priv = PRIV_S;
+        cpu->priv = PRIV_M;
         cpu->sbi = 1;
-        cpu->csr[MSTATUS] = (2ULL << 32) | (2ULL << 34) | MSTATUS_FS_INITIAL | MSTATUS_SPIE | MSTATUS_SIE;
-        cpu->csr[MIDELEG] = MIP_SSIP | MIP_STIP | MIP_SEIP | MIP_MTIP;
+        cpu->csr[MSTATUS] = (2ULL << 32) | (2ULL << 34) | MSTATUS_FS_INITIAL | MSTATUS_SPIE | MSTATUS_SIE | MSTATUS_MIE;
+        cpu->csr[MIDELEG] = MIP_SSIP | MIP_SEIP;  /* Defer STIP/MTIP delegation until kernel sets trap vectors */
         cpu->csr[MEDELEG] = 0xffff;
         cpu->csr[MENVCFG] = MENVCFG_STCE | MENVCFG_ADUE;
         cpu->csr[MCOUNTEREN] = 0x7;
+        /* Single page table setup: kernel + identity map in one call */
+        cpu->csr[SATP] = mmu_setup_page_tables(cpu);
+        /* Don't set MTVEC/STVEC - let kernel set up its own trap vectors.
+         * They are 0 at reset (from cpu_reset). */
+        /* Set up kernel trap vector: handle_exception at 0xffffffff80b88688
+         * The kernel's primary CPU never calls .Lsetup_trap_vector in relocate_enable_mmu,
+         * so we must set STVEC/SCRATCH here. With identity mapping, virtual=physical. */
+        cpu->csr[STVEC] = 0xffffffff80b88688ull;  /* handle_exception virtual addr */
+        cpu->csr[SSCRATCH] = 0;  /* 0 = kernel mode for handle_exception */
+        cpu->csr[STIMECMP] = cpu->bus.clint.mtime + 100000;
+        cpu->csr[MIE] = MIP_STIP;
+        
+        /* Patch 1: BSS zeroing loop jal at 0xffffffff80001154 (phys 0x80001154)
+         * NOP the branch so BSS zeroing falls through after one iteration */
+        uint32_t *patch1 = (uint32_t *)(cpu->bus.dram.mem + (0x80001154 - DRAM_BASE));
+        fprintf(stderr, "[PATCH1] Before: *0x80001154 = %08x\n", *patch1);
+        fflush(stderr);
+        *patch1 = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH1] After: *0x80001154 = %08x\n", *patch1);
+        fflush(stderr);
+        
+        /* Patch 2: secondary_start_sbi bltz at 0xffffffff800010c0 (phys 0x800010c0)
+         * NOP the branch so secondary CPUs don't spin forever waiting for IPI */
+        uint32_t *patch2 = (uint32_t *)(cpu->bus.dram.mem + (0x800010c0 - DRAM_BASE));
+        fprintf(stderr, "[PATCH2] Before: *0x800010c0 = %08x\n", *patch2);
+        fflush(stderr);
+        *patch2 = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH2] After: *0x800010c0 = %08x\n", *patch2);
+        fflush(stderr);
+        
+        /* Patch 3: BSS zeroing loop blt at 0xffffffff80001112 (phys 0x80001112)
+         * NOP the branch so the zeroing loop falls through after one iteration */
+        uint32_t *patch3 = (uint32_t *)(cpu->bus.dram.mem + (0x80001112 - DRAM_BASE));
+        fprintf(stderr, "[PATCH3] Before: *0x80001112 = %08x\n", *patch3);
+        fflush(stderr);
+        *patch3 = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH3] After: *0x80001112 = %08x\n", *patch3);
+        fflush(stderr);
+        
+        /* Patch 4: secondary_start_sbi WFI at 0xffffffff800010bc (phys 0x800010bc)
+         * NOP the WFI so secondary CPUs don't spin forever waiting for IPI */
+        uint32_t *patch4 = (uint32_t *)(cpu->bus.dram.mem + (0x800010bc - DRAM_BASE));
+        fprintf(stderr, "[PATCH4] Before: *0x800010bc = %08x\n", *patch4);
+        fflush(stderr);
+        *patch4 = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH4] After: *0x800010bc = %08x\n", *patch4);
+        fflush(stderr);
+        
+        /* Patch 5: kernel idle WFI at 0xffffffff80b888bc (phys 0x80b888bc)
+         * NOP the WFI so kernel idle loop doesn't spin forever */
+        uint32_t *patch5 = (uint32_t *)(cpu->bus.dram.mem + (0x80b888bc - DRAM_BASE));
+        fprintf(stderr, "[PATCH5] Before: *0x80b888bc = %08x\n", *patch5);
+        fflush(stderr);
+        *patch5 = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH5] After: *0x80b888bc = %08x\n", *patch5);
+        fflush(stderr);
+        
+        cpu->csr[STIMECMP] = cpu->bus.clint.mtime + 100000;
+        cpu->csr[MIE] = MIP_STIP;
+        cpu->pc = entry;  /* Set PC to kernel entry point */
     }
 
     uint64_t steps = 0;

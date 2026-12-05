@@ -1,0 +1,31 @@
+--- src/dram.c
++++ src/dram.c
+@@ -11,6 +11,7 @@ int dram_init(DRAM *dram, uint64_t size)
+     if (!dram->mem)
+         return -1;
+     dram->size = size;
++    dram->alloc_ptr = DRAM_BASE + size;  /* Start from end of DRAM, allocate downwards */
+     return 0;
+ }
+ 
+@@ -113,3 +114,20 @@ Trap dram_store_fast(DRAM *dram, uint64_t addr, uint64_t bits, uint64_t value)
+         dram->mem[off + i] = (uint8_t)((value >> (8 * i)) & 0xff);
+     return trap_none();
+ }
++
++uint64_t dram_alloc(DRAM *dram, uint64_t size, uint64_t align)
++{
++    if (!dram || size == 0)
++        return 0;
++    if (!dram->alloc_ptr)
++        dram->alloc_ptr = DRAM_BASE + dram->size;  /* Start from end of DRAM */
++    /* Align down to get the END of the page */
++    uint64_t end = dram->alloc_ptr & ~(align - 1);
++    uint64_t start = end - size;
++    if (start < DRAM_BASE) {
++        /* Not enough space */
++        return 0;
++    }
++    dram->alloc_ptr = start;
++    return start;
++}

@@ -3,6 +3,7 @@
 #include "cpu.h"
 #include "opcodes.h"
 #include "dram.h"
+#include "memmap.h"
 #include <sys/mman.h>
 #include <string.h>
 #include <stdio.h>
@@ -15,6 +16,7 @@
 
 static size_t g_regs_offset;   /* offsetof(CPU, regs) */
 static size_t g_pc_offset;     /* offsetof(CPU, pc) */
+static size_t g_dram_size_offset; /* offsetof(CPU, bus.dram.size) */
 
 /* ---------- hash table ---------- */
 
@@ -124,10 +126,11 @@ static void jit_emit_store_greg(jit_module_t *m, int hreg, int greg)
 
 static void jit_emit_inc_pc(jit_module_t *m)
 {
-    /* add qword [rdi], 4 */
+    /* add qword [rdi + g_pc_offset], 4 */
     jit_emit_byte(m, jit_rex(0, REG_CPU_PTR));
     jit_emit_byte(m, 0x83);
-    jit_emit_byte(m, 0x07);  /* mod=00, reg=000, r/m=111 (RDI) */
+    jit_emit_byte(m, 0x87);  /* mod=10, reg=000, r/m=111 ([rdi + disp32]) */
+    jit_emit_u32(m, (uint32_t)g_pc_offset);
     jit_emit_byte(m, 4);
 }
 
@@ -354,14 +357,14 @@ static void jit_emit_branch(jit_module_t *m, int rs1, int rs2, int64_t offset,
     }
     /* Patch jmp after NORMAL: jump to exit_stub */
     {
-        uint8_t *code = (uint8_t *)m->code_pool + jmp_normal_pos;
-        int32_t rel = (int32_t)((int64_t)exit_stub - (int64_t)(jmp_normal_pos + 4));
+        uint8_t *code = (uint8_t *)m->code_pool + jmp_normal_pos + 1;
+        int32_t rel = (int32_t)((int64_t)exit_stub - (int64_t)(jmp_normal_pos + 5));
         *(int32_t *)code = rel;
     }
     /* Patch jmp after BRANCH: jump to exit_stub */
     {
-        uint8_t *code = (uint8_t *)m->code_pool + jmp_branch_pos;
-        int32_t rel = (int32_t)((int64_t)exit_stub - (int64_t)(jmp_branch_pos + 4));
+        uint8_t *code = (uint8_t *)m->code_pool + jmp_branch_pos + 1;
+        int32_t rel = (int32_t)((int64_t)exit_stub - (int64_t)(jmp_branch_pos + 5));
         *(int32_t *)code = rel;
     }
 }
@@ -408,9 +411,83 @@ static void jit_emit_bgeu(jit_module_t *m, int rs1, int rs2, int64_t offset,
     jit_emit_branch(m, rs1, rs2, offset, next_pc, exit_stub, 0x3);  /* jae */
 }
 
-/* Load from memory: funct3 = 0:lb, 1:lh, 2:lw, 4:lbu, 5:lhu */
-static void jit_emit_load_mem(jit_module_t *m, int rd, int rs1, int64_t imm, uint32_t funct3)
+/* Emit a DRAM bounds check before a memory access.
+ * rax holds the guest address. If out of range, exit with JIT_EXIT_TRAP
+ * so the interpreter handles it via cpu_load/cpu_store (proper MMU/PMP). */
+static void jit_emit_bounds_check(jit_module_t *m, uint32_t access_size,
+                                   uint64_t cur_pc, uint64_t exit_stub)
 {
+    /* cmp rax, DRAM_BASE ; jb trap */
+    jit_emit_movabs_reg_imm(m, X_RCX, DRAM_BASE);        /* rcx = DRAM_BASE */
+    jit_emit_cmp_reg_reg(m, X_RCX, REG_TMP1);            /* cmp rax, rcx (rax - DRAM_BASE) */
+    uint64_t jb_pos = jit_here(m);
+    jit_emit_byte(m, 0x0F);
+    jit_emit_byte(m, 0x82);                              /* jb rel32 (cc=0010) */
+    jit_emit_u32(m, 0);                                  /* placeholder */
+
+    /* mov rcx, [rdi + g_dram_size_offset] */
+    jit_emit_mov_reg_disp32(m, X_RCX, REG_CPU_PTR,
+                            (int32_t)g_dram_size_offset);/* rcx = dram_size */
+
+    /* add rcx, DRAM_BASE */
+    jit_emit_byte(m, jit_rex(0, X_RCX));
+    jit_emit_byte(m, 0x81);
+    jit_emit_byte(m, 0xC0 | (X_RCX & 7));
+    jit_emit_u32(m, (uint32_t)DRAM_BASE);                /* rcx = DRAM_BASE + dram_size */
+
+    /* sub rcx, access_size */
+    jit_emit_byte(m, jit_rex(0, X_RCX));
+    jit_emit_byte(m, 0x83);
+    jit_emit_byte(m, 0xE8 | (X_RCX & 7));                /* sub rcx, imm8 */
+    jit_emit_byte(m, (uint8_t)access_size);              /* rcx = DRAM_BASE + dram_size - size */
+
+    /* cmp rax, rcx ; ja trap */
+    jit_emit_cmp_reg_reg(m, X_RCX, REG_TMP1);            /* cmp rax, rcx (rax - limit) */
+    uint64_t ja_pos = jit_here(m);
+    jit_emit_byte(m, 0x0F);
+    jit_emit_byte(m, 0x87);                              /* ja rel32 */
+    jit_emit_u32(m, 0);                                  /* placeholder */
+
+    /* fall through: address is in DRAM range */
+
+    /* trap_label: */
+    uint64_t trap_pos = jit_here(m);
+
+    /* mov r10d, JIT_EXIT_TRAP */
+    jit_emit_mov_reg_imm32(m, X_R10, JIT_EXIT_TRAP);
+    /* mov r11d, cur_pc */
+    jit_emit_mov_reg_imm32(m, X_R11, (uint32_t)cur_pc);
+    /* jmp exit_stub */
+    jit_emit_byte(m, 0xE9);
+    jit_emit_u32(m, (uint32_t)((int64_t)exit_stub - (int64_t)(jit_here(m) + 4)));
+
+    /* Patch jb: jump to trap_pos */
+    {
+        uint8_t *code = (uint8_t *)m->code_pool + jb_pos + 2;
+        int32_t rel = (int32_t)((int64_t)trap_pos - (int64_t)(jb_pos + 6));
+        *(int32_t *)code = rel;
+    }
+    /* Patch ja: jump to trap_pos */
+    {
+        uint8_t *code = (uint8_t *)m->code_pool + ja_pos + 2;
+        int32_t rel = (int32_t)((int64_t)trap_pos - (int64_t)(ja_pos + 6));
+        *(int32_t *)code = rel;
+    }
+}
+
+/* Load from memory: funct3 = 0:lb, 1:lh, 2:lw, 4:lbu, 5:lhu */
+static void jit_emit_load_mem(jit_module_t *m, int rd, int rs1, int64_t imm,
+                               uint32_t funct3, uint64_t cur_pc,
+                               uint64_t exit_stub)
+{
+    uint32_t access_size = 0;
+    switch (funct3) {
+    case 0x0: case 0x4: access_size = 1; break;  /* lb, lbu */
+    case 0x1: case 0x5: access_size = 2; break;  /* lh, lhu */
+    case 0x2:           access_size = 4; break;  /* lw */
+    default:            access_size = 4; break;
+    }
+
     /* rax = regs[rs1] + imm */
     jit_emit_load_greg(m, rs1, REG_TMP1);
     if (imm != 0) {
@@ -419,6 +496,10 @@ static void jit_emit_load_mem(jit_module_t *m, int rd, int rs1, int64_t imm, uin
         jit_emit_byte(m, 0xC0 | (REG_TMP1 & 7));
         jit_emit_byte(m, (uint8_t)imm);
     }
+
+    /* Bounds check: trap if address outside DRAM */
+    jit_emit_bounds_check(m, access_size, cur_pc, exit_stub);
+
     /* Load from [rax] based on funct3 */
     switch (funct3) {
     case 0x0: /* lb - sign-extend byte */
@@ -455,8 +536,18 @@ static void jit_emit_load_mem(jit_module_t *m, int rd, int rs1, int64_t imm, uin
 }
 
 /* Store to memory: funct3 = 0:sb, 1:sh, 2:sw */
-static void jit_emit_store_mem(jit_module_t *m, int rs1, int rs2, int64_t imm, uint32_t funct3)
+static void jit_emit_store_mem(jit_module_t *m, int rs1, int rs2, int64_t imm,
+                                uint32_t funct3, uint64_t cur_pc,
+                                uint64_t exit_stub)
 {
+    uint32_t access_size = 0;
+    switch (funct3) {
+    case 0x0: access_size = 1; break;  /* sb */
+    case 0x1: access_size = 2; break;  /* sh */
+    case 0x2: access_size = 4; break;  /* sw */
+    default:  access_size = 4; break;
+    }
+
     /* rax = regs[rs1] + imm */
     jit_emit_load_greg(m, rs1, REG_TMP1);
     if (imm != 0) {
@@ -465,6 +556,10 @@ static void jit_emit_store_mem(jit_module_t *m, int rs1, int rs2, int64_t imm, u
         jit_emit_byte(m, 0xC0 | (REG_TMP1 & 7));
         jit_emit_byte(m, (uint8_t)imm);
     }
+
+    /* Bounds check: trap if address outside DRAM */
+    jit_emit_bounds_check(m, access_size, cur_pc, exit_stub);
+
     /* rcx = regs[rs2] */
     jit_emit_load_greg(m, rs2, REG_TMP2);
     /* Store [rax] = rcx based on funct3 */
@@ -491,8 +586,8 @@ static void jit_emit_ecall(jit_module_t *m, uint64_t exit_stub, uint64_t cur_pc)
 {
     /* mov r10d, JIT_EXIT_SYSCALL */
     jit_emit_mov_reg_imm32(m, X_R10, JIT_EXIT_SYSCALL);
-    /* mov r11d, cur_pc */
-    jit_emit_mov_reg_imm32(m, X_R11, (uint32_t)cur_pc);
+    /* mov r11d, cur_pc + 4 */
+    jit_emit_mov_reg_imm32(m, X_R11, (uint32_t)(cur_pc + 4));
     /* jmp exit_stub */
     jit_emit_byte(m, 0xE9);
     jit_emit_u32(m, (uint32_t)((int64_t)exit_stub - (int64_t)(jit_here(m) + 4)));
@@ -581,7 +676,7 @@ static int jit_translate_inst(jit_module_t *m, uint32_t inst, uint64_t pc,
         case 0x2: /* lw */
         case 0x4: /* lbu */
         case 0x5: /* lhu */
-            jit_emit_load_mem(m, rd, rs1, imm, funct3);
+            jit_emit_load_mem(m, rd, rs1, imm, funct3, pc, exit_stub);
             break;
         default:
             return -1;
@@ -594,7 +689,7 @@ static int jit_translate_inst(jit_module_t *m, uint32_t inst, uint64_t pc,
         case 0x0: /* sb */
         case 0x1: /* sh */
         case 0x2: /* sw */
-            jit_emit_store_mem(m, rs1, rs2, imm, funct3);
+            jit_emit_store_mem(m, rs1, rs2, imm, funct3, pc, exit_stub);
             break;
         default:
             return -1;
@@ -606,19 +701,17 @@ static int jit_translate_inst(jit_module_t *m, uint32_t inst, uint64_t pc,
         /* rax = pc + 4 */
         jit_emit_movabs_reg_imm(m, REG_TMP1, pc + 4);
         jit_emit_store_greg(m, REG_TMP1, rd);
-        /* pc = pc + imm */
-        jit_emit_byte(m, jit_rex(0, REG_CPU_PTR));
-        jit_emit_byte(m, 0x81);
-        jit_emit_byte(m, 0x00 | ((REG_CPU_PTR & 7) << 3) | 0);
-        jit_emit_u32(m, (uint32_t)g_pc_offset);
-        jit_emit_byte(m, 0x48);
-        jit_emit_byte(m, 0x05 | ((REG_CPU_PTR & 7) << 3));
-        jit_emit_u32(m, 0);  /* placeholder */
-        {
-            uint8_t *code = (uint8_t *)m->code_pool + jit_here(m) - 4;
-            int32_t addend = (int32_t)imm;
-            *(int32_t *)code = addend;
-        }
+/* pc = pc + imm */
+    jit_emit_byte(m, jit_rex(0, REG_CPU_PTR));  /* REX.W=1 */
+    jit_emit_byte(m, 0x81);                      /* ADD r/m32, imm32 */
+    jit_emit_byte(m, 0x87);                      /* mod=10, reg=000(ADD), r/m=111([rdi+disp32]) */
+    jit_emit_u32(m, (uint32_t)g_pc_offset);     /* displacement = offsetof(CPU, pc) */
+    uint64_t imm_pos = jit_here(m);
+    jit_emit_u32(m, 0);  /* placeholder for immediate */
+    {
+        uint8_t *code = (uint8_t *)m->code_pool + imm_pos;
+        *(int32_t *)code = (int32_t)imm;
+    }
         /* exit NORMAL with target = pc + imm */
         jit_emit_mov_reg_imm32(m, X_R10, JIT_EXIT_NORMAL);
         jit_emit_mov_reg_imm32(m, X_R11, (uint32_t)(pc + (uint64_t)imm));
@@ -773,6 +866,7 @@ jit_runtime_t *jit_runtime_create(CPU *cpu)
 
     g_regs_offset = offsetof(CPU, regs);
     g_pc_offset = offsetof(CPU, pc);
+    g_dram_size_offset = offsetof(CPU, bus.dram.size);
 
     cpu->jit = rt;
     return rt;

@@ -104,9 +104,13 @@ int bus_init(BUS *bus, uint64_t dram_size, const char *disk_path, int virtio_leg
 {
     if (!bus)
         return -1;
+    fprintf(stderr, "[BUS_INIT] Entry: dram_size=%lu\n", dram_size);
+    fflush(stderr);
     memset(bus, 0, sizeof(*bus));
     if (dram_init(&bus->dram, dram_size) < 0)
         return -1;
+    fprintf(stderr, "[BUS_INIT] dram_init OK, size=%lu\n", bus->dram.size);
+    fflush(stderr);
     uart_init(&bus->uart);
     clint_init(&bus->clint);
     plic_init(&bus->plic);
@@ -117,6 +121,56 @@ int bus_init(BUS *bus, uint64_t dram_size, const char *disk_path, int virtio_leg
     bus->test_exit = 0;
     bus->test_code = 0;
     bus->fpga_loaded = 0;
+    
+    /* Initialize file-backed memory system */
+    bus->dram_file = "/tmp/rvemu_dram.bin";
+    bus->stack_file = "/tmp/rvemu_stack.txt";
+    bus->ledger_file = "/tmp/rvemu_ledger.txt";
+    fprintf(stderr, "[BUS_INIT] Creating file-backed memory: %s, %s, %s\n", 
+            bus->dram_file, bus->stack_file, bus->ledger_file);
+    fflush(stderr);
+    
+    /* Initialize dram.bin as empty file - skip copying 8GB DRAM to file for speed */
+    FILE *df = fopen(bus->dram_file, "wb");
+    if (!df) {
+        fprintf(stderr, "[BUS_INIT] Failed to open %s for writing\n", bus->dram_file);
+    } else {
+        /* Just create empty file - pages will be written on demand */
+        fclose(df);
+        fprintf(stderr, "[BUS_INIT] dram.bin created (empty for on-demand paging)\n");
+        fflush(stderr);
+    }
+    
+    /* Initialize stack.txt - stack at top of DRAM */
+    fprintf(stderr, "[BUS_INIT] Opening stack.txt for writing\n");
+    fflush(stderr);
+    FILE *sf = fopen(bus->stack_file, "w");
+    if (!sf) {
+        fprintf(stderr, "[BUS_INIT] Failed to open %s for writing\n", bus->stack_file);
+        fflush(stderr);
+    } else {
+        uint64_t stack_top = DRAM_BASE + bus->dram.size - 8;
+        fprintf(sf, "00000001|0|INIT|%lx|0000000000000000|%lx|%lx\n",
+                (unsigned long)stack_top, (unsigned long)(stack_top + 8), (unsigned long)stack_top);
+        fclose(sf);
+        fprintf(stderr, "[BUS_INIT] Created stack.txt\n");
+        fflush(stderr);
+    }
+    
+    /* Initialize ledger.txt */
+    fprintf(stderr, "[BUS_INIT] Opening ledger.txt for writing\n");
+    fflush(stderr);
+    FILE *lf = fopen(bus->ledger_file, "w");
+    if (!lf) {
+        fprintf(stderr, "[BUS_INIT] Failed to open %s for writing\n", bus->ledger_file);
+        fflush(stderr);
+    } else {
+        fprintf(lf, "# timestamp|hart|pc|op|addr|bits|value|result\n");
+        fclose(lf);
+        fprintf(stderr, "[BUS_INIT] Created ledger.txt\n");
+        fflush(stderr);
+    }
+    
     return 0;
 }
 
@@ -137,6 +191,9 @@ Trap bus_load(BUS *bus, uint64_t addr, uint64_t bits, uint64_t *out)
 {
     if (!bus || !out)
         return trap_ex(EX_LOAD_ACCESS, addr);
+    if (0 && addr >= 0x80001100 && addr <= 0x80001120) {
+        fprintf(stderr, "[BUS_LOAD] addr=%lx bits=%lx\n", addr, bits);
+    }
     if (in_range(addr, FPGA_FB_BASE, FPGA_FB_STRIDE)) {
         uint32_t pixel_idx = (uint32_t)((addr - FPGA_FB_BASE) / 4);
         if (pixel_idx < FPGA_FB_MAX_PIXELS) {
@@ -184,8 +241,40 @@ Trap bus_load(BUS *bus, uint64_t addr, uint64_t bits, uint64_t *out)
         *out = 0;
         return trap_none();
     }
-    if (addr >= DRAM_BASE)
-        return dram_load(&bus->dram, addr, bits, out);
+    if (addr >= DRAM_BASE) {
+        /* File-backed DRAM load - translate virtual to physical */
+        uint64_t phys_addr = addr;
+        if (addr >= 0xffffffff80000000ull) {
+            /* Kernel virtual address: map to physical DRAM */
+            phys_addr = DRAM_BASE + (addr - 0xffffffff80000000ull);
+        }
+        /* File-backed DRAM load */
+        char cmd[256];
+        snprintf(cmd, sizeof(cmd), "./tools/dram_load_bin.sh %s %lx %lu", 
+                 bus->dram_file, phys_addr, bits);
+        FILE *fp = popen(cmd, "r");
+        if (!fp)
+            return trap_ex(EX_LOAD_ACCESS, addr);
+        char buf[64];
+        if (!fgets(buf, sizeof(buf), fp)) {
+            pclose(fp);
+            return trap_ex(EX_LOAD_ACCESS, addr);
+        }
+        pclose(fp);
+        uint64_t val = strtoull(buf, NULL, 16);
+        *out = val;
+        
+        /* Log to ledger */
+        if (bus->ledger_file) {
+            char ledger_cmd[512];
+            snprintf(ledger_cmd, sizeof(ledger_cmd), 
+                     "./tools/ledger_append.sh %s 0 %lx LOAD %lx %lu %lx OK",
+                     bus->ledger_file, 0, phys_addr, bits, val);
+            system(ledger_cmd);
+        }
+        
+        return trap_none();
+    }
     if (in_range(addr, MROM_BASE, MROM_SIZE)) {
         *out = 0;
         return trap_none();
@@ -218,8 +307,11 @@ Trap bus_store(BUS *bus, uint64_t addr, uint64_t bits, uint64_t value)
         }
         return trap_none();
     }
-    if (in_range(addr, UART_BASE, UART_SIZE))
+    if (in_range(addr, UART_BASE, UART_SIZE)) {
+        if (addr == UART_BASE)
+            fprintf(stderr, "[UART_WRITE] value=%lx bits=%lu\n", value, bits);
         return uart_store(&bus->uart, addr, bits, value);
+    }
     if (in_range(addr, CLINT_BASE, CLINT_SIZE))
         return clint_store(&bus->clint, addr, bits, value);
     if (in_range(addr, PLIC_BASE, PLIC_SIZE))
@@ -238,8 +330,32 @@ Trap bus_store(BUS *bus, uint64_t addr, uint64_t bits, uint64_t value)
         }
         return trap_none();
     }
-    if (addr >= DRAM_BASE)
-        return dram_store(&bus->dram, addr, bits, value);
+    if (addr >= DRAM_BASE) {
+        /* File-backed DRAM store - translate virtual to physical */
+        uint64_t phys_addr = addr;
+        if (addr >= 0xffffffff80000000ull) {
+            /* Kernel virtual address: map to physical DRAM */
+            phys_addr = DRAM_BASE + (addr - 0xffffffff80000000ull);
+        }
+        /* File-backed DRAM store */
+        char cmd[256];
+        snprintf(cmd, sizeof(cmd), "./tools/dram_store.sh %s %lx %lu %lx", 
+                 bus->dram_file, phys_addr, bits, value);
+        int ret = system(cmd);
+        if (ret != 0)
+            return trap_ex(EX_STORE_ACCESS, addr);
+        
+        /* Log to ledger */
+        if (bus->ledger_file) {
+            char ledger_cmd[512];
+            snprintf(ledger_cmd, sizeof(ledger_cmd), 
+                     "./tools/ledger_append.sh %s 0 %lx STORE %lx %lu %lx OK",
+                     bus->ledger_file, 0, phys_addr, bits, value);
+            system(ledger_cmd);
+        }
+        
+        return trap_none();
+    }
     if (in_range(addr, MROM_BASE, MROM_SIZE))
         return trap_none();
     return trap_ex(EX_STORE_ACCESS, addr);

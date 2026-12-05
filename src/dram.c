@@ -11,6 +11,7 @@ int dram_init(DRAM *dram, uint64_t size)
     if (!dram->mem)
         return -1;
     dram->size = size;
+    dram->alloc_ptr = DRAM_BASE + size;  /* Start from end of DRAM, allocate downwards */
     return 0;
 }
 
@@ -112,4 +113,16 @@ Trap dram_store_fast(DRAM *dram, uint64_t addr, uint64_t bits, uint64_t value)
     for (uint64_t i = 0; i < nbytes; i++)
         dram->mem[off + i] = (uint8_t)((value >> (8 * i)) & 0xff);
     return trap_none();
+}
+
+/* Simple bump allocator from end of DRAM, reserving 16MB for initrd/DTB/page tables */
+uint64_t dram_alloc(DRAM *dram, uint64_t size, uint64_t align)
+{
+    if (!dram->alloc_ptr)
+        dram->alloc_ptr = DRAM_BASE + dram->size - 16 * 1024 * 1024;
+    dram->alloc_ptr = (dram->alloc_ptr - size) & ~(align - 1);
+    if (dram->alloc_ptr < DRAM_BASE) {
+        return 0;
+    }
+    return dram->alloc_ptr;
 }

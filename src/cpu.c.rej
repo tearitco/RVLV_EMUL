@@ -1,0 +1,61 @@
+--- src/cpu.c
++++ src/cpu.c
+@@ -380,7 +386,7 @@ Trap cpu_fetch(CPU *cpu, uint32_t *inst, int *ilen)
+         return trap_ex(EX_INST_MISALIGNED, cpu->pc);
+     uint64_t pa = cpu->pc;
+     Trap t;
+-    if (!(cpu->priv == PRIV_M || (cpu->csr[SATP] >> 60) == 0)) {
++    if ((cpu->csr[SATP] >> 60) != 0) {
+         t = cpu_mmu_translate(cpu, cpu->pc, ACC_FETCH, &pa);
+         if (t.taken) {
+             t.tval = cpu->pc;
+@@ -388,7 +394,7 @@ Trap cpu_fetch(CPU *cpu, uint32_t *inst, int *ilen)
+         }
+     }
+     uint64_t lo = 0;
+-    if (!(cpu->priv == PRIV_M || (cpu->csr[SATP] >> 60) == 0))
++    if ((cpu->csr[SATP] >> 60) != 0)
+         t = bus_load(&cpu->bus, pa, 16, &lo);
+     else
+         t = dram_load(&cpu->bus.dram, pa, 16, &lo);
+@@ -401,7 +407,7 @@ Trap cpu_fetch(CPU *cpu, uint32_t *inst, int *ilen)
+     }
+     if (cpu->pc & 2) {
+         uint64_t pa2 = pa + 2;
+-        if (!(cpu->priv == PRIV_M || (cpu->csr[SATP] >> 60) == 0)) {
++        if ((cpu->csr[SATP] >> 60) != 0) {
+             t = cpu_mmu_translate(cpu, cpu->pc + 2, ACC_FETCH, &pa2);
+             if (t.taken) {
+                 t.tval = cpu->pc;
+@@ -409,7 +415,7 @@ Trap cpu_fetch(CPU *cpu, uint32_t *inst, int *ilen)
+             }
+         }
+         uint64_t hi = 0;
+-        if (!(cpu->priv == PRIV_M || (cpu->csr[SATP] >> 60) == 0))
++        if ((cpu->csr[SATP] >> 60) != 0)
+             t = bus_load(&cpu->bus, pa2, 16, &hi);
+         else
+             t = dram_load(&cpu->bus.dram, pa2, 16, &hi);
+@@ -420,7 +426,7 @@ Trap cpu_fetch(CPU *cpu, uint32_t *inst, int *ilen)
+         return trap_none();
+     }
+     uint64_t w = 0;
+-    if (!(cpu->priv == PRIV_M || (cpu->csr[SATP] >> 60) == 0))
++    if ((cpu->csr[SATP] >> 60) != 0)
+         t = bus_load(&cpu->bus, pa, 32, &w);
+     else
+         t = dram_load(&cpu->bus.dram, pa, 32, &w);
+@@ -1505,6 +1541,13 @@ int load_image(CPU *cpu, const char *path, uint64_t default_addr, uint64_t *entr
+             if (ph.p_type != 1)
+                 continue;
+             uint64_t pa = ph.p_paddr ? ph.p_paddr : ph.p_vaddr;
++            /* Translate kernel virtual addresses (0xffffffff80000000+) to physical */
++            if (pa >= 0xffffffff80000000ull) {
++                pa = DRAM_BASE + (pa - 0xffffffff80000000ull);
++            } else if (ph.p_paddr && ph.p_paddr < 0x10000000ull) {
++                /* Kernel physical addresses are relative to DRAM_BASE */
++                pa = DRAM_BASE + ph.p_paddr;
++            }
+             if (ph.p_filesz > ph.p_memsz || ph.p_offset > size ||
+                 ph.p_filesz > size - ph.p_offset) {
+                 free(buf);
