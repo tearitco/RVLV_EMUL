@@ -197,15 +197,36 @@ int main(int argc, char **argv)
     cpu->dtb_addr = dtb_addr;
     cpu->entry = entry;
     if (linux_boot && !bios) {
-        cpu->priv = PRIV_M;
+        cpu->priv = PRIV_S;
         cpu->sbi = 1;
         cpu->csr[MSTATUS] = (2ULL << 32) | (2ULL << 34) | MSTATUS_FS_INITIAL | MSTATUS_SPIE | MSTATUS_SIE | MSTATUS_MIE;
         cpu->csr[MIDELEG] = MIP_SSIP | MIP_SEIP | MIP_STIP;  /* Delegate STIP for supervisor timer */
         cpu->csr[MEDELEG] = 0xffff;
         cpu->csr[MENVCFG] = MENVCFG_STCE | MENVCFG_ADUE;
         cpu->csr[MCOUNTEREN] = 0x7;
+        fprintf(stderr, "[MAIN] Calling mmu_setup_page_tables\n");
+        fflush(stderr);
         /* Single page table setup: kernel + identity map in one call */
         cpu->csr[SATP] = mmu_setup_page_tables(cpu);
+        fprintf(stderr, "[MAIN] mmu_setup_page_tables returned satp=0x%lx\n", cpu->csr[SATP]);
+        fflush(stderr);
+        
+        /* Debug: print first 4 instructions at kernel entry */
+        uint32_t *entry_ptr = (uint32_t *)(cpu->bus.dram.mem + (0x80000000 - DRAM_BASE));
+        fprintf(stderr, "[MAIN] Kernel entry instructions:\n");
+        for (int i = 0; i < 4; i++) {
+            fprintf(stderr, "  [0x%lx] = %08x\n", 0xffffffff80000000ull + i*4, entry_ptr[i]);
+        }
+        fflush(stderr);
+        
+        /* Patch kernel entry: first 32 bytes are compressed instructions (c.j to _start).
+         * NOP them so we fall through to 32-bit code at _start. */
+        for (int i = 0; i < 8; i++) {
+            entry_ptr[i] = 0x00000013;  /* NOP */
+        }
+        fprintf(stderr, "[PATCH_ENTRY] NOP'd first 32 bytes at kernel entry\n");
+        fflush(stderr);
+        
         /* Don't set MTVEC/STVEC - let kernel set up its own trap vectors.
          * They are 0 at reset (from cpu_reset). */
         /* Set up kernel trap vector: handle_exception at 0xffffffff80b88688

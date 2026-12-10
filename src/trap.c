@@ -88,14 +88,15 @@ static void handle_page_fault(CPU *cpu, uint64_t va, int access)
         uint64_t pa = DRAM_BASE + (va - 0xffffffff80000000ull);
         /* Walk page table to leaf and map it */
         uint64_t satp = cpu->csr[SATP];
-        fprintf(stderr, "[FAST_MAP] satp=0x%lx mode=%lu\n", satp, satp >> 60);
-        fflush(stderr);
         uint64_t a = (satp & ((1ull << 44) - 1)) * PAGE_SIZE;
+        uint64_t va_39 = va & ((1ull << 39) - 1);
         uint64_t vpn[3] = {
-            (va >> 12) & 0x1ff,
-            (va >> 21) & 0x1ff,
-            (va >> 30) & 0x1ff,
+            (va_39 >> 12) & 0x1ff,
+            (va_39 >> 21) & 0x1ff,
+            (va_39 >> 30) & 0x1ff,
         };
+        fprintf(stderr, "[FAST_MAP_DEBUG] va=0x%lx va_39=0x%lx vpn[2]=%lu vpn[1]=%lu vpn[0]=%lu\n", va, va_39, vpn[2], vpn[1], vpn[0]);
+        fflush(stderr);
         uint64_t l2_addr = a + vpn[2] * 8;
         uint64_t l2_pte;
         bus_load(&cpu->bus, l2_addr, 64, &l2_pte);
@@ -105,7 +106,7 @@ static void handle_page_fault(CPU *cpu, uint64_t va, int access)
             l1_addr = dram_alloc(&cpu->bus.dram, PAGE_SIZE, PAGE_SIZE);
             if (!l1_addr) return;
             memset(cpu->bus.dram.mem + (l1_addr - DRAM_BASE), 0, PAGE_SIZE);
-            l2_pte = (l1_addr >> 2) | 0x1;
+            l2_pte = ((l1_addr >> 12) << 10) | 0x1;
             bus_store(&cpu->bus, l2_addr, 64, l2_pte);
         } else {
             l1_addr = ((l2_pte >> 10) & 0x0fffffffffffull) * PAGE_SIZE;
@@ -114,16 +115,20 @@ static void handle_page_fault(CPU *cpu, uint64_t va, int access)
         uint64_t l1_pte_addr = l1_addr + vpn[1] * 8;
         uint64_t l1_pte;
         bus_load(&cpu->bus, l1_pte_addr, 64, &l1_pte);
+        fprintf(stderr, "[FAST_MAP_L1] l1_pte_addr=0x%lx l1_pte=0x%lx\n", l1_pte_addr, l1_pte);
+        fflush(stderr);
         
         uint64_t l0_addr;
         if ((l1_pte & 1) == 0) {
             l0_addr = dram_alloc(&cpu->bus.dram, PAGE_SIZE, PAGE_SIZE);
             if (!l0_addr) return;
             memset(cpu->bus.dram.mem + (l0_addr - DRAM_BASE), 0, PAGE_SIZE);
-            l1_pte = (l0_addr >> 2) | 0x1;
+            l1_pte = ((l0_addr >> 12) << 10) | 0x1;
             bus_store(&cpu->bus, l1_pte_addr, 64, l1_pte);
         } else if ((l1_pte & 0xa) != 0) {  /* R or X bit set - huge page */
             /* Split huge page */
+            fprintf(stderr, "[FAST_MAP_SPLIT] Splitting huge page l1_pte=0x%lx\n", l1_pte);
+            fflush(stderr);
             uint64_t huge_pa = ((l1_pte >> 10) & 0x0fffffffffffull) * PAGE_SIZE;
             l0_addr = dram_alloc(&cpu->bus.dram, PAGE_SIZE, PAGE_SIZE);
             if (!l0_addr) return;
@@ -131,9 +136,9 @@ static void handle_page_fault(CPU *cpu, uint64_t va, int access)
             uint64_t *l0_entries = (uint64_t *)(cpu->bus.dram.mem + (l0_addr - DRAM_BASE));
             for (int i = 0; i < 512; i++) {
                 uint64_t page_pa = huge_pa + ((uint64_t)i << 12);
-                l0_entries[i] = (page_pa >> 2) | 0xf;
+                l0_entries[i] = ((page_pa >> 12) << 10) | 0xf;
             }
-            l1_pte = (l0_addr >> 2) | 0x1;
+            l1_pte = ((l0_addr >> 12) << 10) | 0x1;
             bus_store(&cpu->bus, l1_pte_addr, 64, l1_pte);
         } else {
             l0_addr = ((l1_pte >> 10) & 0x0fffffffffffull) * PAGE_SIZE;
@@ -143,7 +148,7 @@ static void handle_page_fault(CPU *cpu, uint64_t va, int access)
         uint64_t flags = 0xf;  /* V|R|W|X */
         if (access == ACC_LOAD) flags |= (1ull << 6);
         if (access == ACC_STORE) flags |= (1ull << 6) | (1ull << 7);
-        uint64_t leaf_pte = (pa >> 2) | flags;
+        uint64_t leaf_pte = ((pa >> 12) << 10) | flags;
         bus_store(&cpu->bus, l0_pte_addr, 64, leaf_pte);
         /* Verify the write */
         uint64_t verify_pte;
@@ -161,28 +166,29 @@ static void handle_page_fault(CPU *cpu, uint64_t va, int access)
     uint64_t a = (satp & ((1ull << 44) - 1)) * PAGE_SIZE;
     
     /* VPN extraction */
+    uint64_t va_39 = va & ((1ull << 39) - 1);
     uint64_t vpn[3] = {
-        (va >> 12) & 0x1ff,
-        (va >> 21) & 0x1ff,
-        (va >> 30) & 0x1ff,
+        (va_39 >> 12) & 0x1ff,
+        (va_39 >> 21) & 0x1ff,
+        (va_39 >> 30) & 0x1ff,
     };
     
-    /* Level 2 (VPN[2]) */
-    uint64_t l2_addr = a + vpn[2] * 8;
-    uint64_t l2_pte;
-    bus_load(&cpu->bus, l2_addr, 64, &l2_pte);
-    
-    uint64_t l1_addr;
-    if ((l2_pte & 1) == 0) {
-        /* L2 entry not valid - allocate L1 page table */
-        l1_addr = dram_alloc(&cpu->bus.dram, PAGE_SIZE, PAGE_SIZE);
-        if (!l1_addr) return;
-        memset(cpu->bus.dram.mem + (l1_addr - DRAM_BASE), 0, PAGE_SIZE);
-        l2_pte = (l1_addr >> 2) | 0x1;  /* Valid, points to L1 */
-        bus_store(&cpu->bus, l2_addr, 64, l2_pte);
-    } else {
-        l1_addr = ((l2_pte >> 10) & 0x0fffffffffffull) * PAGE_SIZE;
-    }
+/* Level 2 (VPN[2]) */
+        uint64_t l2_addr = a + vpn[2] * 8;
+        uint64_t l2_pte;
+        bus_load(&cpu->bus, l2_addr, 64, &l2_pte);
+        
+        uint64_t l1_addr;
+        if ((l2_pte & 1) == 0) {
+            /* L2 entry not valid - allocate L1 page table */
+            l1_addr = dram_alloc(&cpu->bus.dram, PAGE_SIZE, PAGE_SIZE);
+            if (!l1_addr) return;
+            memset(cpu->bus.dram.mem + (l1_addr - DRAM_BASE), 0, PAGE_SIZE);
+            l2_pte = ((l1_addr >> 12) << 10) | 0x1;  /* Valid, points to L1 */
+            bus_store(&cpu->bus, l2_addr, 64, l2_pte);
+        } else {
+            l1_addr = ((l2_pte >> 10) & 0x0fffffffffffull) * PAGE_SIZE;
+        }
     
     /* Level 1 (VPN[1]) - check for huge page (2MB) */
     uint64_t l1_pte_addr = l1_addr + vpn[1] * 8;
@@ -198,8 +204,10 @@ static void handle_page_fault(CPU *cpu, uint64_t va, int access)
         l0_addr = dram_alloc(&cpu->bus.dram, PAGE_SIZE, PAGE_SIZE);
         if (!l0_addr) return;
         memset(cpu->bus.dram.mem + (l0_addr - DRAM_BASE), 0, PAGE_SIZE);
-        l1_pte = (l0_addr >> 2) | 0x1;
-        bus_store(&cpu->bus, l1_pte_addr, 64, l1_pte);
+l1_pte = ((l0_addr >> 12) << 10) | 0x1;
+            bus_store(&cpu->bus, l1_pte_addr, 64, l1_pte);
+            fprintf(stderr, "[FAST_MAP_UPDATED_L1] l1_pte_addr=0x%lx new_l1_pte=0x%lx\n", l1_pte_addr, l1_pte);
+            fflush(stderr);
     } else {
         /* Check if this is a huge page (R|X set, but not a valid next-level pointer) */
         int l1_r = (int)((l1_pte >> 1) & 1);
@@ -221,11 +229,11 @@ static void handle_page_fault(CPU *cpu, uint64_t va, int access)
             uint64_t *l0_entries = (uint64_t *)(cpu->bus.dram.mem + (l0_addr - DRAM_BASE));
             for (int i = 0; i < 512; i++) {
                 uint64_t page_pa = huge_pa + ((uint64_t)i << 12);
-                l0_entries[i] = (page_pa >> 2) | 0xf;  /* V|R|W|X */
+                l0_entries[i] = ((page_pa >> 12) << 10) | 0xf;  /* V|R|W|X */
             }
             
             /* Replace L1 entry with pointer to new L0 table */
-            l1_pte = (l0_addr >> 2) | 0x1;
+            l1_pte = ((l0_addr >> 12) << 10) | 0x1;
             bus_store(&cpu->bus, l1_pte_addr, 64, l1_pte);
             fprintf(stderr, "[DEMAND_PAGE] Updated L1 entry at 0x%lx to 0x%lx\n", l1_pte_addr, l1_pte);
             fflush(stderr);
@@ -260,7 +268,7 @@ static void handle_page_fault(CPU *cpu, uint64_t va, int access)
         if (access == ACC_STORE)
             flags |= (1ull << 6) | (1ull << 7);  /* A and D bits */
         
-        leaf_pte = (pa >> 2) | flags;
+        leaf_pte = ((pa >> 12) << 10) | flags;
         bus_store(&cpu->bus, l0_pte_addr, 64, leaf_pte);
         
         fprintf(stderr, "[DEMAND_PAGE] Mapped va=0x%lx -> pa=0x%lx (vpn2=%lu vpn1=%lu vpn0=%lu%s)\n",
@@ -302,11 +310,12 @@ void take_trap(CPU *cpu, Trap t)
     /* Handle page faults via demand paging */
     fprintf(stderr, "[TRAP_PAGEFAULT] cause=%lu interrupt=%d tval=%lx\n", cause, t.interrupt, t.tval);
     fflush(stderr);
-    if (!t.interrupt && (cause == 12 || cause == 13 || cause == 15)) {
-        /* Instruction/Load/Store page fault - try demand paging */
+    if (!t.interrupt && (cause == 1 || cause == 12 || cause == 13 || cause == 15)) {
+        /* Instruction access fault / Instruction/Load/Store page fault - try demand paging */
         fprintf(stderr, "[TRAP_PAGEFAULT] Calling handle_page_fault for cause=%lu\n", cause);
         fflush(stderr);
-        handle_page_fault(cpu, t.tval, cause == 12 ? ACC_FETCH : (cause == 13 ? ACC_LOAD : ACC_STORE));
+        int access = (cause == 1 || cause == 12) ? ACC_FETCH : (cause == 13 ? ACC_LOAD : ACC_STORE);
+        handle_page_fault(cpu, t.tval, access);
         /* Retry the instruction at the same PC */
         fprintf(stderr, "[TRAP_PAGEFAULT] Returning to retry instruction\n");
         fflush(stderr);
