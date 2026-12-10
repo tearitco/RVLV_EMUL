@@ -31,10 +31,13 @@ uint64_t csr_read_raw(const CPU *cpu, uint32_t addr)
     case SIP:
         return cpu->csr[MIP] & cpu->csr[MIDELEG];
     case TIME:
-        return cpu->cycle_counter;
+        fprintf(stderr, "[TIME_READ] instret=%lu mtime=%lu priv=%d\n", cpu->instret, cpu->bus.clint.mtime, cpu->priv);
+        return cpu->bus.clint.mtime;
+    case TIMEH:
+        return cpu->bus.clint.mtime >> 32;
     case CYCLE:
     case MCYCLE:
-        return cpu->instret;
+        return cpu->cycle_counter;
     case INSTRET:
     case MINSTRET:
         return cpu->instret;
@@ -155,6 +158,9 @@ static int csr_is_readonly(uint32_t addr)
 
 Trap csr_read(CPU *cpu, uint32_t addr, uint64_t *out)
 {
+    if (addr == TIME) {
+        fprintf(stderr, "[CSR_READ_TIME] instret=%lu addr=%x mtime=%lu\n", cpu->instret, addr, cpu->bus.clint.mtime);
+    }
     if (addr > 0xfff)
         return trap_ex(EX_ILLEGAL_INST, 0);
     if (cpu->priv < csr_min_priv(addr))

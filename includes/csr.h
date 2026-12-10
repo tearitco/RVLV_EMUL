@@ -47,6 +47,7 @@
 
 #define CYCLE       0xC00
 #define TIME        0xC01
+#define TIMEH       0xC81
 #define INSTRET     0xC02
 
 #define MVENDORID   0xF11

@@ -242,38 +242,13 @@ Trap bus_load(BUS *bus, uint64_t addr, uint64_t bits, uint64_t *out)
         return trap_none();
     }
     if (addr >= DRAM_BASE) {
-        /* File-backed DRAM load - translate virtual to physical */
+        /* Direct DRAM load - use in-memory DRAM for page tables and regular access */
         uint64_t phys_addr = addr;
         if (addr >= 0xffffffff80000000ull) {
             /* Kernel virtual address: map to physical DRAM */
             phys_addr = DRAM_BASE + (addr - 0xffffffff80000000ull);
         }
-        /* File-backed DRAM load */
-        char cmd[256];
-        snprintf(cmd, sizeof(cmd), "./tools/dram_load_bin.sh %s %lx %lu", 
-                 bus->dram_file, phys_addr, bits);
-        FILE *fp = popen(cmd, "r");
-        if (!fp)
-            return trap_ex(EX_LOAD_ACCESS, addr);
-        char buf[64];
-        if (!fgets(buf, sizeof(buf), fp)) {
-            pclose(fp);
-            return trap_ex(EX_LOAD_ACCESS, addr);
-        }
-        pclose(fp);
-        uint64_t val = strtoull(buf, NULL, 16);
-        *out = val;
-        
-        /* Log to ledger */
-        if (bus->ledger_file) {
-            char ledger_cmd[512];
-            snprintf(ledger_cmd, sizeof(ledger_cmd), 
-                     "./tools/ledger_append.sh %s 0 %lx LOAD %lx %lu %lx OK",
-                     bus->ledger_file, 0, phys_addr, bits, val);
-            system(ledger_cmd);
-        }
-        
-        return trap_none();
+        return dram_load(&bus->dram, phys_addr, bits, out);
     }
     if (in_range(addr, MROM_BASE, MROM_SIZE)) {
         *out = 0;
@@ -337,24 +312,7 @@ Trap bus_store(BUS *bus, uint64_t addr, uint64_t bits, uint64_t value)
             /* Kernel virtual address: map to physical DRAM */
             phys_addr = DRAM_BASE + (addr - 0xffffffff80000000ull);
         }
-        /* File-backed DRAM store */
-        char cmd[256];
-        snprintf(cmd, sizeof(cmd), "./tools/dram_store.sh %s %lx %lu %lx", 
-                 bus->dram_file, phys_addr, bits, value);
-        int ret = system(cmd);
-        if (ret != 0)
-            return trap_ex(EX_STORE_ACCESS, addr);
-        
-        /* Log to ledger */
-        if (bus->ledger_file) {
-            char ledger_cmd[512];
-            snprintf(ledger_cmd, sizeof(ledger_cmd), 
-                     "./tools/ledger_append.sh %s 0 %lx STORE %lx %lu %lx OK",
-                     bus->ledger_file, 0, phys_addr, bits, value);
-            system(ledger_cmd);
-        }
-        
-        return trap_none();
+        return dram_store(&bus->dram, phys_addr, bits, value);
     }
     if (in_range(addr, MROM_BASE, MROM_SIZE))
         return trap_none();

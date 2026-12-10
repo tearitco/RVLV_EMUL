@@ -7,8 +7,8 @@ void clint_init(CLINT *c)
         return;
     *c = (CLINT){
         .mtimecmp = ~0ULL,
-        .tick_per_instr_num = 100000000,
-        .tick_per_instr_den = 2350000
+        .tick_per_instr_num = 1,
+        .tick_per_instr_den = 1
     };
 }
 

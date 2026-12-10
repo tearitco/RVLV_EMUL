@@ -1047,19 +1047,6 @@ Trap cpu_execute(CPU *cpu, uint32_t inst, int ilen)
 
 int cpu_step(CPU *cpu)
 {
-    write(2, "[STEP_HERE]\n", 11);
-    write(2, "[STEP]\n", 7);
-    int fd = open("./cpu_step.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (fd < 0) {
-        char errbuf[128];
-        int errlen = snprintf(errbuf, sizeof(errbuf), "[STEP_OPEN_FAIL] errno=%d\n", errno);
-        write(2, errbuf, errlen);
-    } else {
-        char buf[128];
-        int len = snprintf(buf, sizeof(buf), "[STEP] pc=%lx irq_div=%lu\n", cpu->pc, cpu->irq_div);
-        write(fd, buf, len);
-        close(fd);
-    }
     cpu->regs[0] = 0;
     cpu->irq_div++;
     int timer_overdue = 0;
@@ -1067,8 +1054,6 @@ int cpu_step(CPU *cpu)
         /* Fast path: skip interrupt check when nothing is globally enabled */
         uint64_t mie = cpu->csr[MIE];
         uint64_t mstatus = cpu->csr[MSTATUS];
-        fprintf(stderr, "[IRQ_CHECK] pc=%lx irq_div=%lu mie=%lx mstatus=%lx\n", cpu->pc, cpu->irq_div, mie, mstatus);
-        fflush(stderr);
         if (mie != 0 || (mstatus & (MSTATUS_MIE | MSTATUS_SIE)) != 0) {
             Trap irq = check_interrupts(cpu, false);
             if (irq.taken) {
@@ -1078,47 +1063,28 @@ int cpu_step(CPU *cpu)
             }
         }
     } else {
-        clint_tick(&cpu->bus.clint, 1);
+        /* Timer scaling: DTB timebase-frequency is 10 MHz.
+         * Advance mtime aggressively to complete kernel timer calibration quickly.
+         * Kernel's timer_calibrate() waits for TIMEH to catch up to TIME (32-bit wrap).
+         * At 10 MHz, 32-bit wrap takes 429 seconds. We accelerate this dramatically. */
+        static int clint_tick_div = 0;
+        clint_tick_div += 10000;  /* ~10000 mtime increments per instruction */
+        while (clint_tick_div >= 100) {
+            clint_tick_div -= 100;
+            clint_tick(&cpu->bus.clint, 1);
+        }
         if (cpu->bus.clint.mtime >= cpu->bus.clint.mtimecmp)
             cpu->csr[MIP] |= MIP_MTIP;
         if ((cpu->csr[MENVCFG] & MENVCFG_STCE) &&
             cpu->bus.clint.mtime >= cpu->csr[STIMECMP])
             cpu->csr[MIP] |= MIP_STIP;
-        /* Fast-forward mtime to the next timer target for non-calibration
-         * deadlines (> 100000 ticks). Calibration uses short deadlines that
-         * would be broken by fast-forwarding. Only fast-forward when SIE
-         * is enabled and cooldown has expired. */
-        static int ff_cooldown = 0;
-        static int ff_dbg = 0;
-        if (ff_cooldown > 0) {
-            ff_cooldown--;
-        } else if ((cpu->csr[MENVCFG] & MENVCFG_STCE) &&
-            (cpu->csr[MIP] & MIP_STIP) == 0 &&
-            (cpu->csr[MSTATUS] & MSTATUS_SPP) != 0 &&  /* in S-mode */
-            cpu->csr[STIMECMP] != ~0ULL &&
-            cpu->csr[STIMECMP] - cpu->bus.clint.mtime > 10 &&
-            cpu->csr[STIMECMP] < 1000000) {  /* Only fast-forward calibration (short deadlines) */
-            uint64_t before = cpu->bus.clint.mtime;
-            uint64_t target = cpu->csr[STIMECMP];
-            /* clint_tick scales by tick_per_instr_num/tick_per_instr_den (~42.55)
-             * so we need to divide the desired delta by the scaling factor */
-            uint64_t delta = target - cpu->bus.clint.mtime;
-            uint64_t scaled_delta = (delta * cpu->bus.clint.tick_per_instr_den) / cpu->bus.clint.tick_per_instr_num;
-            clint_tick(&cpu->bus.clint, scaled_delta);
-            cpu->cycle_counter += delta;
-            cpu->csr[MIP] |= MIP_STIP;
-            ff_cooldown = 100;
-            static int ff_count = 0;
-            if (++ff_count <= 5)
-                fprintf(stderr, "[FF] mtime %lu -> %lu stimecmp=%lu priv=%d\n",
-                        before, cpu->bus.clint.mtime, cpu->csr[STIMECMP], cpu->priv);
-        }
         /* If a delegated timer just fired, check interrupts immediately.
          * irq_enabled() will handle SIE gating properly. */
         if ((cpu->csr[MIP] & MIP_STIP) &&
             (cpu->csr[MIDELEG] & MIP_STIP) &&
-            (cpu->csr[MIE] & MIP_STIP))
+            ((cpu->csr[MIE] & MIP_STIP) || (cpu->csr[MSTATUS] & MSTATUS_SIE)))
             timer_overdue = 1;
+    }
     if (timer_overdue) {
         Trap irq = check_interrupts(cpu, false);
         if (irq.taken) {
@@ -1128,12 +1094,17 @@ int cpu_step(CPU *cpu)
         }
     }
 
-    /* Loop accelerator: DISABLED - was causing misfires */
+    /* Periodic progress debug */
+    static uint64_t last_progress = 0;
+    if (cpu->instret - last_progress > 10000000) {
+        fprintf(stderr, "[PROGRESS] instret=%lu pc=%lx priv=%d stimecmp=%lu mtime=%lu\n",
+                cpu->instret, cpu->pc, cpu->priv, cpu->csr[STIMECMP], cpu->bus.clint.mtime);
+        fflush(stderr);
+        last_progress = cpu->instret;
+    }
+
+    /* Loop accelerator: disabled */
     if (0) {
-    /* Loop accelerator: detect tight loops (recent PCs cycling within a small
-     * window) and fast-forward simulated time to the next timer event. This lets
-     * time-based busy-wait loops (mdelay, udelay, calibration) exit without
-     * executing every iteration. */
     cpu->loop_hist[cpu->loop_hist_idx & 7] = cpu->pc;
     cpu->loop_hist_idx++;
     if ((cpu->loop_hist_idx & 7) == 0) {
@@ -1152,7 +1123,7 @@ int cpu_step(CPU *cpu)
                     (cpu->csr[MIE] & MIP_STIP) != 0 &&
                     (cpu->csr[MIDELEG] & MIP_STIP) != 0 &&
                     cpu->csr[STIMECMP] - now > 10 &&
-                    cpu->csr[STIMECMP] < target)
+                    cpu->csr[STIMECMP] < 1000000)
                     target = cpu->csr[STIMECMP];
                 if (target == ~0ull &&
                     (cpu->csr[MENVCFG] & MENVCFG_STCE) != 0 &&
@@ -1165,12 +1136,6 @@ int cpu_step(CPU *cpu)
                     cpu->bus.clint.mtimecmp - now > 10 &&
                     cpu->bus.clint.mtimecmp < target)
                     target = cpu->bus.clint.mtimecmp;
-                /* Aggressive spinlock fast-forward: if no timer deadline but in tight
-                 * S-mode loop, fast-forward massively to break spinlock */
-                if (target == ~0ull &&
-                    (cpu->csr[MSTATUS] & MSTATUS_SPP) != 0) {
-                    target = now + 1000000000;  /* 1 second = 1B ticks */
-                }
                 if (target != ~0ull && target > now)
                     clint_tick(&cpu->bus.clint, target - now);
                 else
@@ -1189,20 +1154,12 @@ int cpu_step(CPU *cpu)
                     cpu->loop_count = 0;
                     return 0;
                 }
-                /* Aggressive: if we fast-forwarded a lot (spinlock), force interrupt */
-                if (target != ~0ull && target > now + 100000000) {
-                    Trap t = { .taken = 1, .cause = 5 };
-                    take_trap(cpu, t);
-                    cpu->loop_count = 0;
-                    return 0;
-                }
                 cpu->loop_count = 0;
                 return 0;
             }
         } else {
             cpu->loop_count = 0;
         }
-    }
     }
     }
 
@@ -1308,12 +1265,12 @@ int cpu_step(CPU *cpu)
     t = cpu_execute(cpu, inst, ilen);
     cpu->regs[0] = 0;
     cpu->instret++;
-    /* Cycle counter advances at target frequency (100 MHz) for TIME CSR */
-    {
-        extern void clint_tick_scale(CLINT *, uint64_t, uint64_t *);
-        /* Simple scaling: 100 MHz target / ~2.35 MIPS host = ~42.5 cycles per instruction */
-        cpu->cycle_counter += 43;
-    }
+    /* Cycle counter advances at CPU frequency (2 GHz) for CYCLE CSR.
+     * CLINT mtime advances at timebase frequency (10 MHz).
+     * Ratio = 2GHz / 10MHz = 200.
+     * mtime increments by 4.25 per instruction (425/100).
+     * So cycle_counter should increment by 200 * 4.25 = 850 per instruction. */
+    cpu->cycle_counter += 850;
     cpu->prev_inst = inst;
     cpu->prev_pc = inst_pc;
     if (cpu->bus.test_exit) {

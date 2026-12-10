@@ -144,15 +144,16 @@ Trap cpu_mmu_translate(CPU *cpu, uint64_t va, int access, uint64_t *pa)
     if ((sign && (high & 0x1ffffffull) != 0x1ffffffull) || (!sign && (high & 0x1ffffffull) != 0))
         return page_fault(access, va);
 
-    /* VPN extraction for Sv39 uses bits 12-50 of the 64-bit sign-extended virtual address.
+    /* VPN extraction for Sv39 uses bits 12-38 of the 39-bit virtual address.
      * VPN[0] = bits 12-20, VPN[1] = bits 21-29, VPN[2] = bits 30-38. */
-    uint64_t vpn[3] = {
-        (va >> 12) & 0x1ff,
-        (va >> 21) & 0x1ff,
-        (va >> 30) & 0x1ff,
-    };
-    /* Mask to 39 bits for Sv39 (bits 0-38) for page offset calculation. */
     uint64_t va_39 = va & ((1ull << 39) - 1);
+    uint64_t vpn[3] = {
+        (va_39 >> 12) & 0x1ff,
+        (va_39 >> 21) & 0x1ff,
+        (va_39 >> 30) & 0x1ff,
+    };
+    fprintf(stderr, "[VPN_DEBUG] va=0x%lx va_39=0x%lx vpn[2]=%lu vpn[1]=%lu vpn[0]=%lu\n", va, va_39, vpn[2], vpn[1], vpn[0]);
+    fflush(stderr);
     uint64_t a = (satp & ((1ull << 44) - 1)) * PAGE_SIZE;
     uint64_t pte = 0;
     int level = 2;
@@ -167,12 +168,25 @@ Trap cpu_mmu_translate(CPU *cpu, uint64_t va, int access, uint64_t *pa)
         int r = (int)((pte >> 1) & 1);
         int w = (int)((pte >> 2) & 1);
         int x = (int)((pte >> 3) & 1);
-        fprintf(stderr, "[MMU_WALK] va=0x%lx level=%d pte_addr=0x%lx pte=0x%lx v=%d r=%d w=%d x=%d\n", va, level, pte_addr, pte, v, r, w, x);
-        fflush(stderr);
+        int a = (int)((pte >> 6) & 1);
+        int d = (int)((pte >> 7) & 1);
+        if (va == 0xffffffff80000000 || va == 0xffffff0300781fb0) {
+            fprintf(stderr, "[MMU_WALK] va=0x%lx level=%d pte_addr=0x%lx pte=0x%lx v=%d r=%d w=%d x=%d a=%d d=%d\n", va, level, pte_addr, pte, v, r, w, x, a, d);
+            fflush(stderr);
+        }
         if (!v || (w && !r))
             return page_fault(access, va);
-        if (r || x)
+        if (r || x) {
+            if (va == 0xffffff0300781fb0 || va == 0xffffffff80000000) {
+                int u_bit = (int)((pte >> 4) & 1);
+                int a_bit = (int)((pte >> 6) & 1);
+                int d_bit = (int)((pte >> 7) & 1);
+                fprintf(stderr, "[MMU_LEAF] va=0x%lx pte=0x%lx r=%d w=%d x=%d u=%d a=%d d=%d access=%d\n", 
+                        va, pte, r, w, x, u_bit, a_bit, d_bit, access);
+                fflush(stderr);
+            }
             break;
+        }
         level--;
         if (level < 0)
             return page_fault(access, va);
@@ -347,27 +361,37 @@ uint64_t mmu_setup_identity_page_tables(CPU *cpu)
     }
     l2_entries[3] = ((pt_l1_vpn2_3 >> 2) | 0x1);
 
-    /* VPN[2]=4..255: remaining low canonical via shared L1 (physical 4GB..256GB) */
-    for (int vpn2 = 4; vpn2 < 256; vpn2++) {
+    /* High canonical (VPN[2] = 256..511): not used by this kernel.
+     * Low canonical VPN[2]=2: kernel at 0xffffffff80000000 (39-bit: 0x80000000, VPN[2]=2).
+     * Map VPN[2]=2 to physical 2GB (kernel region). */
+    for (int vpn2 = 2; vpn2 < 3; vpn2++) {
+        uint64_t pt_l1_high = dram_alloc(dram, PAGE_SIZE, PAGE_SIZE);
+        if (!pt_l1_high)
+            return 0;
+        memset(dram->mem + (pt_l1_high - DRAM_BASE), 0, PAGE_SIZE);
+        uint64_t *l1_high_entries = (uint64_t *)(dram->mem + (pt_l1_high - DRAM_BASE));
+        /* VPN[2]=2 maps to physical 2GB */
+        uint64_t base_pa = DRAM_BASE + (2ull << 30);
+        for (int i = 0; i < 512; i++) {
+            uint64_t pa = base_pa + ((uint64_t)i << 21);
+            l1_high_entries[i] = (pa >> 2) | 0xf;
+        }
+        l2_entries[vpn2] = ((pt_l1_high >> 2) | 0x1);
+    }
+    
+    /* VPN[2]=3..255: unused low canonical */
+    for (int vpn2 = 3; vpn2 < 256; vpn2++) {
         l2_entries[vpn2] = ((pt_l1_shared >> 2) | 0x1);
     }
-
-    /* High canonical (VPN[2] = 0x100..0x1ff):
-     * Linux kernel uses high canonical starting at 0xffffffff80000000 (39-bit: 0x7f80000000, VPN[2]=510).
-     * Map VPN[2]=510,511 to physical 2GB..4GB (kernel region).
-     * Other high canonical VPN[2] values (256..509) map to high physical (not used by kernel). */
+    
+    /* High canonical (VPN[2] = 256..511): map to high physical (not used by this kernel) */
     for (int vpn2 = 256; vpn2 < 512; vpn2++) {
         uint64_t pt_l1_high = dram_alloc(dram, PAGE_SIZE, PAGE_SIZE);
         if (!pt_l1_high)
             return 0;
         memset(dram->mem + (pt_l1_high - DRAM_BASE), 0, PAGE_SIZE);
         uint64_t *l1_high_entries = (uint64_t *)(dram->mem + (pt_l1_high - DRAM_BASE));
-        uint64_t base_pa;
-        if (vpn2 >= 510) {
-            base_pa = DRAM_BASE + ((uint64_t)(vpn2 - 510) << 30);
-        } else {
-            base_pa = DRAM_BASE + ((uint64_t)(vpn2 - 256) << 30);
-        }
+        uint64_t base_pa = DRAM_BASE + ((uint64_t)(vpn2 - 254) << 30);
         for (int i = 0; i < 512; i++) {
             uint64_t pa = base_pa + ((uint64_t)i << 21);
             l1_high_entries[i] = (pa >> 2) | 0xf;
