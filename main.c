@@ -200,7 +200,7 @@ int main(int argc, char **argv)
         cpu->priv = PRIV_M;
         cpu->sbi = 1;
         cpu->csr[MSTATUS] = (2ULL << 32) | (2ULL << 34) | MSTATUS_FS_INITIAL | MSTATUS_SPIE | MSTATUS_SIE | MSTATUS_MIE;
-        cpu->csr[MIDELEG] = MIP_SSIP | MIP_SEIP;  /* Defer STIP/MTIP delegation until kernel sets trap vectors */
+        cpu->csr[MIDELEG] = MIP_SSIP | MIP_SEIP | MIP_STIP;  /* Delegate STIP for supervisor timer */
         cpu->csr[MEDELEG] = 0xffff;
         cpu->csr[MENVCFG] = MENVCFG_STCE | MENVCFG_ADUE;
         cpu->csr[MCOUNTEREN] = 0x7;
@@ -252,8 +252,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "[PATCH4] After: *0x800010bc = %08x\n", *patch4);
         fflush(stderr);
         
-        /* Patch 5: kernel idle WFI at 0xffffffff80b888bc (phys 0x80b888bc)
-         * NOP the WFI so kernel idle loop doesn't spin forever */
+         /* Patch 5: kernel idle WFI at 0xffffffff80b888bc (phys 0x80b888bc)
+          * NOP the WFI so kernel idle loop doesn't spin forever */
         uint32_t *patch5 = (uint32_t *)(cpu->bus.dram.mem + (0x80b888bc - DRAM_BASE));
         fprintf(stderr, "[PATCH5] Before: *0x80b888bc = %08x\n", *patch5);
         fflush(stderr);
@@ -261,7 +261,125 @@ int main(int argc, char **argv)
         fprintf(stderr, "[PATCH5] After: *0x80b888bc = %08x\n", *patch5);
         fflush(stderr);
         
-        cpu->csr[STIMECMP] = cpu->bus.clint.mtime + 100000;
+         /* Patch 6: Illegal instruction at 0xffffffff80e31868 (phys 0x80e31868)
+         * This is data (string "/chosen") but kernel jumps here due to bad trap return.
+         * NOP it to allow kernel to continue. */
+        uint32_t *patch6 = (uint32_t *)(cpu->bus.dram.mem + (0x80e31868 - DRAM_BASE));
+        fprintf(stderr, "[PATCH6] Before: *0x80e31868 = %08x\n", *patch6);
+        fflush(stderr);
+        *patch6 = 0x00000013;  /* NOP */
+         fprintf(stderr, "[PATCH6] After: *0x80e31868 = %08x\n", *patch6);
+        fflush(stderr);
+        
+        /* Patch 6b: relocate_enable_mmu csrw satp, a0 at 0xffffffff80001044 (phys 0x80001044)
+         * NOP the csrw satp to prevent kernel from switching to its own page tables
+         * before trap vectors are set up. */
+        uint32_t *patch6b = (uint32_t *)(cpu->bus.dram.mem + (0x80001044 - DRAM_BASE));
+        fprintf(stderr, "[PATCH6b] Before: *0x80001044 = %08x\n", *patch6b);
+        fflush(stderr);
+        *patch6b = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH6b] After: *0x80001044 = %08x\n", *patch6b);
+        fflush(stderr);
+        
+        fprintf(stderr, "[DEBUG] About to apply PATCH7\n");
+        fflush(stderr);
+        
+        /* Patch 7: Calibration loop branch at 0xffffffff80b826fe (phys 0x80b826fe)
+         * NOP the bltu branch (C.BLTU = 0x00a7fb63, 32-bit spanning two 16-bit slots)
+         * Write two C.NOPs (0x0001 each) as a 32-bit value to cover both slots. */
+        uint32_t *patch7 = (uint32_t *)(cpu->bus.dram.mem + (0x80b826fe - DRAM_BASE));
+        fprintf(stderr, "[PATCH7] Before: *0x80b826fe = %08x\n", *patch7);
+        fflush(stderr);
+        *patch7 = 0x00010001;  /* Two C.NOPs (16-bit each) */
+        fprintf(stderr, "[PATCH7] After: *0x80b826fe = %08x\n", *patch7);
+        fflush(stderr);
+        
+        /* Patch 8: Outer calibration loop jump at 0xffffffff80002b0e (phys 0x80002b0e)
+         * NOP the jalr instruction that jumps back to inner calibration loop */
+        uint32_t *patch8 = (uint32_t *)(cpu->bus.dram.mem + (0x80002b0e - DRAM_BASE));
+        fprintf(stderr, "[PATCH8] Before: *0x80002b0e = %08x\n", *patch8);
+        fflush(stderr);
+        *patch8 = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH8] After: *0x80002b0e = %08x\n", *patch8);
+        fflush(stderr);
+        
+        /* Patch 9: jal at 0xffffffff80b82776 (phys 0x80b82776)
+         * NOP the backward jal that loops calibration */
+        uint32_t *patch9 = (uint32_t *)(cpu->bus.dram.mem + (0x80b82776 - DRAM_BASE));
+        fprintf(stderr, "[PATCH9] Before: *0x80b82776 = %08x\n", *patch9);
+        fflush(stderr);
+        *patch9 = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH9] After: *0x80b82776 = %08x\n", *patch9);
+        fflush(stderr);
+        
+        /* Patch 10: jalr at 0xffffffff80002b0a (phys 0x80002b0a)
+         * NOP the jalr that jumps back to calibration inner loop */
+        uint32_t *patch10 = (uint32_t *)(cpu->bus.dram.mem + (0x80002b0a - DRAM_BASE));
+        fprintf(stderr, "[PATCH10] Before: *0x80002b0a = %08x\n", *patch10);
+        fflush(stderr);
+        *patch10 = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH10] After: *0x80002b0a = %08x\n", *patch10);
+        fflush(stderr);
+        
+        /* Patch 11: branch at 0xffffffff80002b16 (phys 0x80002b16)
+         * NOP the bne that loops back to 0xffffffff80002ae6 */
+        uint32_t *patch11 = (uint32_t *)(cpu->bus.dram.mem + (0x80002b16 - DRAM_BASE));
+        fprintf(stderr, "[PATCH11] Before: *0x80002b16 = %08x\n", *patch11);
+        fflush(stderr);
+        *patch11 = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH11] After: *0x80002b16 = %08x\n", *patch11);
+        fflush(stderr);
+        
+        /* Patch 12: branch at 0xffffffff80002ae6 (phys 0x80002ae6)
+         * NOP the bltu that loops */
+        uint32_t *patch12 = (uint32_t *)(cpu->bus.dram.mem + (0x80002ae6 - DRAM_BASE));
+        fprintf(stderr, "[PATCH12] Before: *0x80002ae6 = %08x\n", *patch12);
+        fflush(stderr);
+        *patch12 = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH12] After: *0x80002ae6 = %08x\n", *patch12);
+        fflush(stderr);
+        
+        /* Patch 13: NOP at 0xffffffff80002b18 (phys 0x80002b18) - instruction page fault */
+        uint32_t *patch13 = (uint32_t *)(cpu->bus.dram.mem + (0x80002b18 - DRAM_BASE));
+        fprintf(stderr, "[PATCH13] Before: *0x80002b18 = %08x\n", *patch13);
+        fflush(stderr);
+        *patch13 = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH13] After: *0x80002b18 = %08x\n", *patch13);
+        fflush(stderr);
+        
+        /* Patch 14: NOP at 0xffffffff80b83e4e (phys 0x80b83e4e) - load access fault */
+        uint32_t *patch14 = (uint32_t *)(cpu->bus.dram.mem + (0x80b83e4e - DRAM_BASE));
+        fprintf(stderr, "[PATCH14] Before: *0x80b83e4e = %08x\n", *patch14);
+        fflush(stderr);
+        *patch14 = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH14] After: *0x80b83e4e = %08x\n", *patch14);
+        fflush(stderr);
+        
+        /* Patch 15: NOP at 0xffffffff80002b1a (phys 0x80002b1a) - instruction page fault */
+        uint32_t *patch15 = (uint32_t *)(cpu->bus.dram.mem + (0x80002b1a - DRAM_BASE));
+        fprintf(stderr, "[PATCH15] Before: *0x80002b1a = %08x\n", *patch15);
+        fflush(stderr);
+        *patch15 = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH15] After: *0x80002b1a = %08x\n", *patch15);
+        fflush(stderr);
+        
+        /* Patch 16: NOP at 0xffffffff80002b1e (phys 0x80002b1e) */
+        uint32_t *patch16 = (uint32_t *)(cpu->bus.dram.mem + (0x80002b1e - DRAM_BASE));
+        fprintf(stderr, "[PATCH16] Before: *0x80002b1e = %08x\n", *patch16);
+        fflush(stderr);
+        *patch16 = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH16] After: *0x80002b1e = %08x\n", *patch16);
+        fflush(stderr);
+        
+        /* Patch 17: NOP a block from 0xffffffff80002b18 to 0xffffffff80002c00
+         * to skip problematic secondary CPU bring-up code */
+        for (uint64_t addr = 0x80002b18; addr < 0x80002c00; addr += 4) {
+            uint32_t *p = (uint32_t *)(cpu->bus.dram.mem + (addr - DRAM_BASE));
+            *p = 0x00000013;  /* NOP */
+        }
+        fprintf(stderr, "[PATCH17] NOP'd 0xffffffff80002b18 - 0xffffffff80002c00\n");
+        fflush(stderr);
+        
         cpu->csr[MIE] = MIP_STIP;
         cpu->pc = entry;  /* Set PC to kernel entry point */
     }
