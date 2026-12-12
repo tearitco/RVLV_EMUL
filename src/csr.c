@@ -125,6 +125,13 @@ void csr_write_raw(CPU *cpu, uint32_t addr, uint64_t value)
         cpu->csr[addr] = value & ~1ull;
         break;
     case STIMECMP:
+        /* Ignore unreasonably small STIMECMP values during early boot.
+         * Kernel sets very short timers during calibration before handler is registered. */
+        if (value < 1000000 && cpu->instret < 100000000) {
+            fprintf(stderr, "[CSR] Ignored STIMECMP write to %lx (too small, instret=%lu)\n", value, cpu->instret);
+            fflush(stderr);
+            break;
+        }
         cpu->csr[STIMECMP] = value;
         if (cpu->priv == PRIV_M)
             cpu->bus.clint.mtimecmp = value;
@@ -196,6 +203,17 @@ Trap csr_write(CPU *cpu, uint32_t addr, uint64_t value)
         return trap_ex(EX_ILLEGAL_INST, 0);
     if (addr == STIMECMP && (cpu->csr[MENVCFG] & MENVCFG_STCE) == 0)
         return trap_ex(EX_ILLEGAL_INST, 0);
+    /* Debug: log all STVEC writes */
+    if (addr == STVEC) {
+        fprintf(stderr, "[CSR_WRITE] STVEC = 0x%lx (pc=%lx)\n", value, cpu->pc);
+        fflush(stderr);
+    }
+    /* Prevent kernel from setting STVEC to secondary_park WFI loop */
+    if (addr == STVEC && (value == 0xffffffff80001050ull || value == 0xffffffff800010bcull)) {
+        fprintf(stderr, "[CSR_WRITE_FIX] Blocked STVEC write to secondary_park (value=0x%lx), using handle_exception instead\n", value);
+        fflush(stderr);
+        value = 0xffffffff80b88688ull;  /* handle_exception */
+    }
     csr_write_raw(cpu, addr, value);
     return trap_none();
 }

@@ -162,10 +162,14 @@ Trap uart_load(UART *u, uint64_t addr, uint64_t bits, uint64_t *out)
         } else {
             int c = rx_pop(u);
             v = (c < 0) ? 0 : (uint64_t)(uint8_t)c;
+        fprintf(stderr, "[UART] read RHR: off=%lx val=0x%lx\n", off, v);
+        fflush(stderr);
         }
         break;
     case IER:
         v = (u->lcr & LCR_DLAB) ? u->dlm : u->ier;
+        fprintf(stderr, "[UART] read IER: off=%lx val=0x%lx\n", off, v);
+        fflush(stderr);
         break;
     case IIR: {
         int rx = (u->ier & IER_RDA) && u->rh_count > 0;
@@ -182,12 +186,16 @@ Trap uart_load(UART *u, uint64_t addr, uint64_t bits, uint64_t *out)
     }
     case LCR:
         v = u->lcr;
+        fprintf(stderr, "[UART] read LCR: off=%lx val=0x%lx\n", off, v);
+        fflush(stderr);
         break;
     case MCR:
         v = u->mcr;
         break;
     case LSR:
         v = LSR_THRE | LSR_TEMT;
+        fprintf(stderr, "[UART] read LSR: off=%lx val=0x%lx\n", off, v);
+        fflush(stderr);
         if (u->rh_count > 0)
             v |= LSR_DR;
         break;
