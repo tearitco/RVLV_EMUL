@@ -1068,7 +1068,7 @@ int cpu_step(CPU *cpu)
          * Kernel's timer_calibrate() waits for TIMEH to catch up to TIME (32-bit wrap).
          * At 10 MHz, 32-bit wrap takes 429 seconds. We accelerate this dramatically. */
         static int clint_tick_div = 0;
-        clint_tick_div += 10000;  /* ~10000 mtime increments per instruction */
+        clint_tick_div += 1000000;  /* ~1M mtime increments per instruction */
         while (clint_tick_div >= 100) {
             clint_tick_div -= 100;
             clint_tick(&cpu->bus.clint, 1);

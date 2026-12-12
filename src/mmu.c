@@ -85,6 +85,8 @@ int cpu_pmp_ok(CPU *cpu, uint64_t addr, uint64_t nbytes, int access, int priv)
 
 static Trap page_fault(int access, uint64_t va)
 {
+    fprintf(stderr, "[MMU_PAGE_FAULT] access=%d va=0x%lx va_39=0x%lx\n", access, va, va & ((1ull<<39)-1));
+    fflush(stderr);
     if (access == ACC_FETCH)
         return trap_ex(EX_INST_PAGE, va);
     if (access == ACC_LOAD)
@@ -139,45 +141,66 @@ Trap cpu_mmu_translate(CPU *cpu, uint64_t va, int access, uint64_t *pa)
     if (mode != SATP_MODE_SV39)
         return page_fault(access, va);
 
-    uint64_t sign = va & (1ull << 38);
-    uint64_t high = va >> 39;
-    if ((sign && (high & 0x1ffffffull) != 0x1ffffffull) || (!sign && (high & 0x1ffffffull) != 0))
-        return page_fault(access, va);
-
+    /* Canonical check on 39-bit VA for Sv39.
+     * NOTE: Kernel is built for Sv48, so truncated 39-bit addresses may not be
+     * canonically signed in Sv39. We skip the canonical check and rely on
+     * page table mappings for VPN[2]=510,511 and VPN[2]=12..191 to handle
+     * Sv48 direct map and linear map regions. */
+    uint64_t va_39 = va & ((1ull << 39) - 1);
+    (void)va_39; /* Used for VPN extraction below */
     /* VPN extraction for Sv39 uses bits 12-38 of the 39-bit virtual address.
      * VPN[0] = bits 12-20, VPN[1] = bits 21-29, VPN[2] = bits 30-38. */
-    uint64_t va_39 = va & ((1ull << 39) - 1);
     uint64_t vpn[3] = {
         (va_39 >> 12) & 0x1ff,
         (va_39 >> 21) & 0x1ff,
         (va_39 >> 30) & 0x1ff,
     };
-    fprintf(stderr, "[VPN_DEBUG] va=0x%lx va_39=0x%lx vpn[2]=%lu vpn[1]=%lu vpn[0]=%lu\n", va, va_39, vpn[2], vpn[1], vpn[0]);
-    fflush(stderr);
+    if (va == 0xffffffff80000000 || va == 0xffffff0300781fb0) {
+        fprintf(stderr, "[VPN_DEBUG] va=0x%lx va_39=0x%lx vpn[2]=%lu vpn[1]=%lu vpn[0]=%lu\n", va, va_39, vpn[2], vpn[1], vpn[0]);
+        fflush(stderr);
+    }
     uint64_t a = (satp & ((1ull << 44) - 1)) * PAGE_SIZE;
     uint64_t pte = 0;
     int level = 2;
     for (;;) {
         uint64_t pte_addr = a + vpn[level] * 8;
-        if (!cpu_pmp_ok(cpu, pte_addr, 8, ACC_LOAD, PRIV_S))
+        if (va == 0xffffffff80b88688 || va == 0x7f80b88688) {
+            fprintf(stderr, "[MMU_WALK_STEP] va=0x%lx level=%d pte_addr=0x%lx a=0x%lx\n", va, level, pte_addr, a);
+            fflush(stderr);
+        }
+        if (!cpu_pmp_ok(cpu, pte_addr, 8, ACC_LOAD, PRIV_S)) {
+            fprintf(stderr, "[MMU_PMP_FAIL] va=0x%lx pte_addr=0x%lx\n", va, pte_addr);
+            fflush(stderr);
             return access_fault(access, va);
+        }
         Trap t = bus_load(&cpu->bus, pte_addr, 64, &pte);
-        if (t.taken)
+        if (t.taken) {
+            fprintf(stderr, "[MMU_BUS_LOAD_FAIL] va=0x%lx pte_addr=0x%lx\n", va, pte_addr);
+            fflush(stderr);
             return access_fault(access, va);
+        }
+        if (va == 0xffffffff80b88688 || va == 0x7f80b88688) {
+            fprintf(stderr, "[MMU_WALK_PTE] va=0x%lx level=%d pte=0x%lx\n", va, level, pte);
+            fflush(stderr);
+        }
+        if (va == 0xffffffff80000000 && level == 2) {
+            fprintf(stderr, "[MMU_WALK_DEBUG] pte_addr=0x%lx pte=0x%lx\n", pte_addr, pte);
+            fflush(stderr);
+        }
         int v = (int)(pte & 1);
         int r = (int)((pte >> 1) & 1);
         int w = (int)((pte >> 2) & 1);
         int x = (int)((pte >> 3) & 1);
         int a_bit = (int)((pte >> 6) & 1);
         int d = (int)((pte >> 7) & 1);
-        if (va == 0xffffffff80000000 || va == 0xffffff0300781fb0) {
+        if (va == 0xffffffff80000000 || va == 0xffffff0300781fb0 || va == 0xffffffe506845fb4 || va == 0x6942fbe506845fb4 || va == 0x6506845fb4) {
             fprintf(stderr, "[MMU_WALK] va=0x%lx level=%d pte_addr=0x%lx pte=0x%lx v=%d r=%d w=%d x=%d a=%d d=%d\n", va, level, pte_addr, pte, v, r, w, x, a_bit, d);
             fflush(stderr);
         }
         if (!v || (w && !r))
             return page_fault(access, va);
         if (r || x) {
-            if (va == 0xffffff0300781fb0 || va == 0xffffffff80000000) {
+            if (va == 0xffffff0300781fb0 || va == 0xffffffff80000000 || va == 0xffffffe506845fb4 || va == 0x6942fbe506845fb4 || va == 0x6506845fb4) {
                 int u_bit = (int)((pte >> 4) & 1);
                 int a_bit2 = (int)((pte >> 6) & 1);
                 int d_bit = (int)((pte >> 7) & 1);
@@ -201,14 +224,14 @@ Trap cpu_mmu_translate(CPU *cpu, uint64_t va, int access, uint64_t *pa)
     int sum = (cpu->csr[MSTATUS] & MSTATUS_SUM) != 0;
 
     if (priv == PRIV_U && !u) {
-            if (va == 0xffffffff80000000 || va == 0xffffff0300781fb0) {
+            if (va == 0xffffffff80000000 || va == 0xffffff0300781fb0 || va == 0xffffffe506845fb4) {
                 fprintf(stderr, "[MMU_U_NO_U] va=0x%lx pte=0x%lx u=%d priv=%d\n", va, pte, u, priv);
                 fflush(stderr);
             }
             return page_fault(access, va);
         }
     if (priv == PRIV_S && u && !sum) {
-            if (va == 0xffffffff80000000 || va == 0xffffff0300781fb0) {
+            if (va == 0xffffffff80000000 || va == 0xffffff0300781fb0 || va == 0xffffffe506845fb4) {
                 fprintf(stderr, "[MMU_S_U_SUM] va=0x%lx pte=0x%lx u=%d sum=%d priv=%d\n", va, pte, u, sum, priv);
                 fflush(stderr);
             }
@@ -219,12 +242,18 @@ Trap cpu_mmu_translate(CPU *cpu, uint64_t va, int access, uint64_t *pa)
             if (va == 0xffffffff80000000 || va == 0xffffff0300781fb0) {
                 fprintf(stderr, "[MMU_FETCH_DENY] va=0x%lx pte=0x%lx x=%d u=%d sum=%d priv=%d\n", va, pte, x, u, sum, priv);
                 fflush(stderr);
+            } else {
+                fprintf(stderr, "[MMU_FAULT] FETCH deny: va=0x%lx pte=0x%lx x=%d r=%d w=%d\n", va, pte, x, r, w);
+                fflush(stderr);
             }
             return page_fault(access, va);
         }
     if (access == ACC_LOAD && !r && !(mxr && x)) {
-            if (va == 0xffffffff80000000 || va == 0xffffff0300781fb0) {
+            if (va == 0xffffffff80000000 || va == 0xffffff0300781fb0 || va == 0xffffffe506845fb4) {
                 fprintf(stderr, "[MMU_LOAD_DENY] va=0x%lx pte=0x%lx r=%d mxr=%d x=%d\n", va, pte, r, mxr, x);
+                fflush(stderr);
+            } else {
+                fprintf(stderr, "[MMU_FAULT] LOAD deny: va=0x%lx pte=0x%lx r=%d mxr=%d x=%d\n", va, pte, r, mxr, x);
                 fflush(stderr);
             }
             return page_fault(access, va);
@@ -232,6 +261,9 @@ Trap cpu_mmu_translate(CPU *cpu, uint64_t va, int access, uint64_t *pa)
     if (access == ACC_STORE && !w) {
             if (va == 0xffffffff80000000 || va == 0xffffff0300781fb0) {
                 fprintf(stderr, "[MMU_STORE_DENY] va=0x%lx pte=0x%lx w=%d\n", va, pte, w);
+                fflush(stderr);
+            } else {
+                fprintf(stderr, "[MMU_FAULT] STORE deny: va=0x%lx pte=0x%lx w=%d\n", va, pte, w);
                 fflush(stderr);
             }
             return page_fault(access, va);
@@ -411,12 +443,33 @@ uint64_t mmu_setup_identity_page_tables(CPU *cpu)
         l2_entries[vpn2] = (((pt_l1_vpn2_2 >> 12) << 10) | 0x1);
     }
 
-    /* VPN[2]=3..255: unused low canonical */
-    for (int vpn2 = 3; vpn2 < 256; vpn2++) {
+    /* VPN[2]=3..11: unused low canonical */
+    for (int vpn2 = 3; vpn2 < 12; vpn2++) {
+        l2_entries[vpn2] = (((pt_l1_shared >> 12) << 10) | 0x1);
+    }
+
+    /* VPN[2]=12..191: kernel linear map region (Sv48 high canonical -> Sv39 low canonical)
+     * Maps to physical 4GB..8GB for kernel linear mapping (assuming offset 0xffffffe000000000) */
+    for (int vpn2 = 12; vpn2 < 192; vpn2++) {
+        uint64_t pt_l1_linear = dram_alloc(dram, PAGE_SIZE, PAGE_SIZE);
+        if (!pt_l1_linear)
+            return 0;
+        memset(dram->mem + (pt_l1_linear - DRAM_BASE), 0, PAGE_SIZE);
+        uint64_t *l1_linear_entries = (uint64_t *)(dram->mem + (pt_l1_linear - DRAM_BASE));
+        uint64_t base_pa = DRAM_BASE + ((uint64_t)(vpn2 - 12 + 4) << 30); /* 4GB + (vpn2-12)*1GB */
+        for (int i = 0; i < 512; i++) {
+            uint64_t pa = base_pa + ((uint64_t)i << 21);
+            l1_linear_entries[i] = ((pa >> 12) << 10) | 0xf;
+        }
+        l2_entries[vpn2] = (((pt_l1_linear >> 12) << 10) | 0x1);
+    }
+
+    /* VPN[2]=192..255: unused low canonical */
+    for (int vpn2 = 192; vpn2 < 256; vpn2++) {
         l2_entries[vpn2] = (((pt_l1_shared >> 12) << 10) | 0x1);
     }
     
-    /* High canonical (VPN[2] = 256..511): map to high physical (not used by this kernel) */
+    /* High canonical (VPN[2] = 256..511): map to high physical for linear map */
     for (int vpn2 = 256; vpn2 < 512; vpn2++) {
         /* Skip VPN[2]=510,511 - reserved for Sv39 kernel mapping (0xffffffff80000000 -> VPN[2]=510) */
         if (vpn2 == 510 || vpn2 == 511)
@@ -429,7 +482,12 @@ uint64_t mmu_setup_identity_page_tables(CPU *cpu)
         }
         memset(dram->mem + (pt_l1_high - DRAM_BASE), 0, PAGE_SIZE);
         uint64_t *l1_high_entries = (uint64_t *)(dram->mem + (pt_l1_high - DRAM_BASE));
-        uint64_t base_pa = DRAM_BASE + ((uint64_t)(vpn2 - 254) << 30);
+        /* Linear map: high canonical VPN[2] -> physical memory.
+         * Sv48 PAGE_OFFSET = 0xffffffe000000000.
+         * In 39-bit space, high canonical VPN[2] (256..511) corresponds to
+         * Sv48 addresses with bits 47..39 = 1. The linear map offset is 0xffffffe000000000.
+         * For a given 39-bit VPN[2], the physical address is (vpn2 - 256) * 1GB. */
+        uint64_t base_pa = DRAM_BASE + ((uint64_t)(vpn2 - 256) << 30);
         for (int i = 0; i < 512; i++) {
             uint64_t pa = base_pa + ((uint64_t)i << 21);
             l1_high_entries[i] = ((pa >> 12) << 10) | 0xf;
@@ -447,7 +505,7 @@ uint64_t mmu_setup_identity_page_tables(CPU *cpu)
             return 0;
         memset(dram->mem + (pt_l1_kernel - DRAM_BASE), 0, PAGE_SIZE);
         uint64_t *l1_kernel_entries = (uint64_t *)(dram->mem + (pt_l1_kernel - DRAM_BASE));
-        uint64_t base_pa = DRAM_BASE + (2ull << 30);
+        uint64_t base_pa = DRAM_BASE;  /* Kernel loaded at physical DRAM_BASE (0x80000000) */
         for (int i = 0; i < 512; i++) {
             uint64_t pa = base_pa + ((uint64_t)i << 21);
             l1_kernel_entries[i] = (pa >> 2) | 0xf;

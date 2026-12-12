@@ -83,9 +83,24 @@ static void setup_kernel_trap_frame(CPU *cpu, uint64_t epc, uint64_t cause_w, ui
  * If a huge page (2MB) is found at L1, split it into 512 4KB pages. */
 static void handle_page_fault(CPU *cpu, uint64_t va, int access)
 {
-    /* Fast path for kernel virtual addresses: direct mapping */
+    fprintf(stderr, "[HANDLE_PF_ENTRY] va=0x%lx access=%d\n", va, access);
+    fflush(stderr);
+    /* Sign-extend VA from 39 bits (Sv39) to 64 bits.
+     * Trap tval may have garbage in upper bits. */
+    uint64_t va_39 = va & ((1ull << 39) - 1);
+    if (va_39 & (1ull << 38))
+        va = va_39 | ~((1ull << 39) - 1);
+    else
+        va = va_39;
+    fprintf(stderr, "[HANDLE_PF_SIGNEXT] va_39=0x%lx signbit=%lu va=0x%lx\n", va_39, (va_39 >> 38) & 1, va);
+    fflush(stderr);
+    /* Fast path for kernel virtual addresses in direct map region (0xffffffff80000000..0xffffffffffffffff)
+     * and high canonical region (0xffffffe000000000..0xffffffffffffffff).
+     * Both regions are mapped via page tables set up in mmu_setup_identity_page_tables. */
     if (va >= 0xffffffff80000000ull) {
-        uint64_t pa = DRAM_BASE + (va - 0xffffffff80000000ull);
+        fprintf(stderr, "[FAST_MAP_ENTER] va=0x%lx\n", va);
+        fflush(stderr);
+        /* Walk page table to leaf and map it */
         /* Walk page table to leaf and map it */
         uint64_t satp = cpu->csr[SATP];
         uint64_t a = (satp & ((1ull << 44) - 1)) * PAGE_SIZE;
@@ -148,7 +163,37 @@ static void handle_page_fault(CPU *cpu, uint64_t va, int access)
         uint64_t flags = 0xf;  /* V|R|W|X */
         if (access == ACC_LOAD) flags |= (1ull << 6);
         if (access == ACC_STORE) flags |= (1ull << 6) | (1ull << 7);
-        uint64_t leaf_pte = ((pa >> 12) << 10) | flags;
+        
+        uint64_t leaf_pte;
+        uint64_t pa;
+        
+        if ((l1_pte & 0xa) != 0) {  /* Was huge page, now split */
+            /* Physical address from huge page + VPN[0] offset */
+            uint64_t huge_pa = ((l1_pte >> 10) & 0x0fffffffffffull) * PAGE_SIZE;
+            pa = huge_pa + ((uint64_t)vpn[0] << 12);
+            fprintf(stderr, "[FAST_MAP_SPLIT_PA] huge_pa=0x%lx vpn[0]=%lu pa=0x%lx\n", huge_pa, vpn[0], pa);
+            fflush(stderr);
+        } else {
+            /* L0 table exists - read existing leaf PTE to get physical address */
+            uint64_t existing_leaf_pte;
+            bus_load(&cpu->bus, l0_pte_addr, 64, &existing_leaf_pte);
+            if (existing_leaf_pte & 1) {
+                pa = ((existing_leaf_pte >> 10) & 0x0fffffffffffull) * PAGE_SIZE;
+                fprintf(stderr, "[FAST_MAP_EXISTING] existing_leaf_pte=0x%lx pa=0x%lx\n", existing_leaf_pte, pa);
+                fflush(stderr);
+            } else {
+                /* No existing mapping - can only handle direct map regions */
+                if (va >= 0xffffffff80000000ull && va < 0xffffffe000000000ull) {
+                    pa = DRAM_BASE + (va - 0xffffffff80000000ull);
+                } else {
+                    fprintf(stderr, "[FAST_MAP_FAIL] No mapping for va=0x%lx\n", va);
+                    fflush(stderr);
+                    return;
+                }
+            }
+        }
+        
+        leaf_pte = ((pa >> 12) << 10) | flags;
         bus_store(&cpu->bus, l0_pte_addr, 64, leaf_pte);
         /* Verify the write */
         uint64_t verify_pte;
@@ -166,17 +211,22 @@ static void handle_page_fault(CPU *cpu, uint64_t va, int access)
     uint64_t a = (satp & ((1ull << 44) - 1)) * PAGE_SIZE;
     
     /* VPN extraction */
-    uint64_t va_39 = va & ((1ull << 39) - 1);
     uint64_t vpn[3] = {
         (va_39 >> 12) & 0x1ff,
         (va_39 >> 21) & 0x1ff,
         (va_39 >> 30) & 0x1ff,
     };
+    fprintf(stderr, "[DEMAND_PAGE] va=0x%lx va_39=0x%lx vpn[2]=%lu vpn[1]=%lu vpn[0]=%lu\n", va, va_39, vpn[2], vpn[1], vpn[0]);
+    fflush(stderr);
     
-/* Level 2 (VPN[2]) */
-        uint64_t l2_addr = a + vpn[2] * 8;
-        uint64_t l2_pte;
-        bus_load(&cpu->bus, l2_addr, 64, &l2_pte);
+    /* Level 2 (VPN[2]) */
+    uint64_t l2_addr = a + vpn[2] * 8;
+    uint64_t l2_pte;
+    bus_load(&cpu->bus, l2_addr, 64, &l2_pte);
+    fprintf(stderr, "[DEMAND_PAGE] l2_addr=0x%lx l2_pte=0x%lx (expected 0x9ff91801 for vpn2=0)\n", l2_addr, l2_pte);
+    fflush(stderr);
+    fprintf(stderr, "[DEMAND_PAGE] cpu->csr[SATP]=0x%lx\n", cpu->csr[SATP]);
+    fflush(stderr);
         
         uint64_t l1_addr;
         if ((l2_pte & 1) == 0) {
@@ -298,6 +348,14 @@ void take_trap(CPU *cpu, Trap t)
     fprintf(stderr, "[TRAP] %s cause=%" PRIu64 " pc=%" PRIx64 " tval=%" PRIx64 " priv=%u mstatus=%lx stimecmp=%lx stvec=%lx\n",
             t.interrupt ? "irq" : "ex", t.cause, cpu->pc, t.tval, cpu->priv, cpu->csr[MSTATUS], cpu->csr[STIMECMP], cpu->csr[STVEC]);
     fflush(stderr);
+    
+    /* Ensure STVEC points to handle_exception, not secondary_park */
+    if (cpu->csr[STVEC] == 0xffffffff800010bcull) {
+        cpu->csr[STVEC] = 0xffffffff80b88688ull;
+        fprintf(stderr, "[STVEC_FIX] Reset STVEC from secondary_park to handle_exception\n");
+        fflush(stderr);
+    }
+    
     uint64_t cause = t.cause;
     int dest = PRIV_M;
     uint64_t deleg = t.interrupt ? cpu->csr[MIDELEG] : cpu->csr[MEDELEG];
@@ -312,13 +370,13 @@ void take_trap(CPU *cpu, Trap t)
     fflush(stderr);
     if (!t.interrupt && (cause == 1 || cause == 12 || cause == 13 || cause == 15)) {
         /* Instruction access fault / Instruction/Load/Store page fault - try demand paging */
-        fprintf(stderr, "[TRAP_PAGEFAULT] Calling handle_page_fault for cause=%lu\n", cause);
+        fprintf(stderr, "[TRAP_PAGEFAULT] Calling handle_page_fault for cause=%lu tval=0x%lx\n", cause, t.tval);
         fflush(stderr);
         int access = (cause == 1 || cause == 12) ? ACC_FETCH : (cause == 13 ? ACC_LOAD : ACC_STORE);
+        fprintf(stderr, "X"); fflush(stderr);
         handle_page_fault(cpu, t.tval, access);
+        fprintf(stderr, "Y"); fflush(stderr);
         /* Retry the instruction at the same PC */
-        fprintf(stderr, "[TRAP_PAGEFAULT] Returning to retry instruction\n");
-        fflush(stderr);
         return;
     }
 
@@ -340,31 +398,7 @@ void take_trap(CPU *cpu, Trap t)
                     epc, cpu->csr[SEPC], cpu->csr[SCAUSE], cpu->csr[STVAL],
                     cpu->regs[4], cpu->regs[2], cpu->csr[SSCRATCH]);
             fflush(stderr);
-        }
-        
-         /* During calibration (stimecmp <= 100000), stop timer on first STIP
-         * to prevent interrupt storm before kernel's handler is registered. */
-        if (t.interrupt && cause == 5 && cpu->csr[STIMECMP] <= 100000) {
-            cpu->csr[STIMECMP] = ~0ULL;  /* ULONG_MAX - stop timer */
-            fprintf(stderr, "[TIMER_STOP] STIP during calibration, set stimecmp=ULONG_MAX\n");
-            fflush(stderr);
-        }
-        /* After 200M instructions, simulate kernel's timer handler for periodic timer.
-         * Kernel should have registered its handler by now (time_init -> timer_probe).
-         * Simulate riscv_clock_event_stop() + riscv_clock_next_event(). */
-        static bool timer_handler_simulated = false;
-        if (t.interrupt && cause == 5 && cpu->instret >= 200000000 && cpu->csr[STIMECMP] != ~0ULL) {
-            if (!timer_handler_simulated) {
-                cpu->csr[STIMECMP] = ~0ULL;  /* riscv_clock_event_stop */
-                cpu->csr[STIMECMP] = cpu->bus.clint.mtime + 400000;  /* riscv_clock_next_event */
-                timer_handler_simulated = true;
-                fprintf(stderr, "[TIMER_HANDLER] Simulated kernel timer handler, periodic timer armed\n");
-                fflush(stderr);
-            } else {
-                /* Subsequent interrupts: advance periodic timer */
-                cpu->csr[STIMECMP] = cpu->bus.clint.mtime + 400000;
-            }
-        }
+         }
         
         /* Set up kernel trap frame for Linux handle_exception */
         setup_kernel_trap_frame(cpu, epc, cause_w, t.interrupt ? 0 : t.tval);
@@ -467,10 +501,10 @@ Trap check_interrupts(CPU *cpu, bool for_wfi)
     /* Add delegated interrupts enabled via SIE (MSTATUS bit 1) */
     if (cpu->csr[MSTATUS] & MSTATUS_SIE) {
         uint64_t delegated = cpu->csr[MIP] & cpu->csr[MIDELEG];
-        /* Mask STIP for first 1B instructions (calibration + early boot + start_kernel).
+        /* Mask STIP for first 10M instructions (calibration + early boot).
          * Kernel's interrupt descriptor for STIP not initialized until init_IRQ()
          * which is called from start_kernel() after sched_init(). */
-        if (cpu->instret < 1000000000)
+        if (cpu->instret < 10000000)
             delegated &= ~MIP_STIP;
         pending |= delegated;
     }

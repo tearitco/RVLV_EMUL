@@ -596,8 +596,12 @@ static void jit_emit_ecall(jit_module_t *m, uint64_t exit_stub, uint64_t cur_pc)
 /* ---------- translation ---------- */
 
 static int jit_translate_inst(jit_module_t *m, uint32_t inst, uint64_t pc,
-                              uint64_t exit_stub, int *done)
+                               uint64_t exit_stub, int *done)
 {
+    /* Reject compressed (16-bit) instructions: opcode & 3 != 3 */
+    if ((inst & 3) != 3) {
+        return -1;
+    }
     uint32_t opcode = inst & 0x7f;
     uint32_t rd = rd_f(inst);
     uint32_t rs1 = rs1_f(inst);
