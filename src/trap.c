@@ -178,6 +178,12 @@ static void handle_page_fault(CPU *cpu, uint64_t va, int access)
             uint64_t existing_leaf_pte;
             bus_load(&cpu->bus, l0_pte_addr, 64, &existing_leaf_pte);
             if (existing_leaf_pte & 1) {
+                /* Clear U bit (bit 4) if set - kernel page tables should not have U=1 */
+                if (existing_leaf_pte & (1ull << 4)) {
+                    existing_leaf_pte &= ~(1ull << 4);
+                    fprintf(stderr, "[FAST_MAP_FIX_U] Cleared U bit from existing leaf PTE\n");
+                    fflush(stderr);
+                }
                 pa = ((existing_leaf_pte >> 10) & 0x0fffffffffffull) * PAGE_SIZE;
                 fprintf(stderr, "[FAST_MAP_EXISTING] existing_leaf_pte=0x%lx pa=0x%lx\n", existing_leaf_pte, pa);
                 fflush(stderr);
@@ -327,6 +333,12 @@ l1_pte = ((l0_addr >> 12) << 10) | 0x1;
     } else {
         /* Leaf already exists - just update A/D bits */
         uint64_t new_pte = leaf_pte;
+        /* Clear U bit (bit 4) if set - kernel page tables should not have U=1 */
+        if (new_pte & (1ull << 4)) {
+            new_pte &= ~(1ull << 4);
+            fprintf(stderr, "[DEMAND_PAGE_FIX_U] Cleared U bit from existing leaf PTE\n");
+            fflush(stderr);
+        }
         if (access == ACC_LOAD)
             new_pte |= (1ull << 6);  /* A bit */
         if (access == ACC_STORE)
@@ -368,11 +380,11 @@ void take_trap(CPU *cpu, Trap t)
     /* Handle page faults via demand paging */
     fprintf(stderr, "[TRAP_PAGEFAULT] cause=%lu interrupt=%d tval=%lx\n", cause, t.interrupt, t.tval);
     fflush(stderr);
-    if (!t.interrupt && (cause == 1 || cause == 12 || cause == 13 || cause == 15)) {
-        /* Instruction access fault / Instruction/Load/Store page fault - try demand paging */
+    if (!t.interrupt && (cause == 1 || cause == 5 || cause == 12 || cause == 13 || cause == 15)) {
+        /* Instruction access fault / Load access fault / Instruction/Load/Store page fault - try demand paging */
         fprintf(stderr, "[TRAP_PAGEFAULT] Calling handle_page_fault for cause=%lu tval=0x%lx\n", cause, t.tval);
         fflush(stderr);
-        int access = (cause == 1 || cause == 12) ? ACC_FETCH : (cause == 13 ? ACC_LOAD : ACC_STORE);
+        int access = (cause == 1 || cause == 12) ? ACC_FETCH : (cause == 5 || cause == 13 ? ACC_LOAD : ACC_STORE);
         fprintf(stderr, "X"); fflush(stderr);
         handle_page_fault(cpu, t.tval, access);
         fprintf(stderr, "Y"); fflush(stderr);

@@ -199,7 +199,7 @@ int main(int argc, char **argv)
         cpu->priv = PRIV_S;
         cpu->pc = entry;  /* Set PC to kernel entry point for Linux boot */
         cpu->sbi = 1;
-        cpu->csr[MSTATUS] = (2ULL << 32) | (2ULL << 34) | MSTATUS_FS_INITIAL | MSTATUS_SPIE | MSTATUS_SIE | MSTATUS_MIE;
+        cpu->csr[MSTATUS] = (2ULL << 32) | (2ULL << 34) | MSTATUS_FS_INITIAL | MSTATUS_SPIE | MSTATUS_SIE | MSTATUS_MIE | (1ULL << 18);  /* SUM=1 */
         cpu->csr[MIDELEG] = MIP_SSIP | MIP_SEIP | MIP_STIP;  /* Delegate STIP for supervisor timer */
         cpu->csr[MEDELEG] = 0xffff;
         cpu->csr[MENVCFG] = MENVCFG_STCE | MENVCFG_ADUE;
