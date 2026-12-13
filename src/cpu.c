@@ -366,6 +366,7 @@ void cpu_reset(CPU *cpu)
     cpu->csr[STIMECMP] = ~0ULL;
     cpu->csr[PMPADDR0] = 0x3fffffffffffffffull;
     cpu->csr[PMPCFG0] = 0x0f;
+    cpu->csr[MENVCFG] = (1ull << 0) | (1ull << 1);  /* STCE=1 (supervisor timer), ADUE=1 (allow dirty page updates) */
     cpu->reservation_valid = 0;
     cpu->instret = 0;
     cpu->cycle_counter = 0;
@@ -1096,7 +1097,7 @@ int cpu_step(CPU *cpu)
 
     /* Periodic progress debug */
     static uint64_t last_progress = 0;
-    if (cpu->instret - last_progress > 10000000) {
+    if (cpu->instret - last_progress > 100000) {
         fprintf(stderr, "[PROGRESS] instret=%lu pc=%lx priv=%d stimecmp=%lu mtime=%lu\n",
                 cpu->instret, cpu->pc, cpu->priv, cpu->csr[STIMECMP], cpu->bus.clint.mtime);
         fflush(stderr);
@@ -1164,6 +1165,9 @@ int cpu_step(CPU *cpu)
     }
 
     if (cpu->wfi) {
+        fprintf(stderr, "[WFI] pc=%lx mstatus=%lx mie=%lx mip=%lx mideleg=%lx menvcfg=%lx stimecmp=%lx mtime=%lx mtimecmp=%lx\n",
+                cpu->pc, cpu->csr[MSTATUS], cpu->csr[MIE], cpu->csr[MIP], cpu->csr[MIDELEG], cpu->csr[MENVCFG], cpu->csr[STIMECMP], cpu->bus.clint.mtime, cpu->bus.clint.mtimecmp);
+        fflush(stderr);
         uint64_t target = ~0ull;
         int have_timer = 0;
         int mtip_on = (cpu->csr[MIE] & MIP_MTIP) != 0 &&
@@ -1173,11 +1177,20 @@ int cpu_step(CPU *cpu)
                       (cpu->csr[MIE] & MIP_STIP) != 0 &&
                       (cpu->csr[MIDELEG] & MIP_STIP) != 0 &&
                       (cpu->csr[MSTATUS] & MSTATUS_SIE) != 0;
+        /* Always advance to STIMECMP if set and STCE enabled, regardless of interrupt enable bits.
+         * The timer interrupt becomes pending at the deadline regardless of enable bits.
+         * This is critical for timer calibration which runs with interrupts disabled. */
+        int stip_deadline = (cpu->csr[MENVCFG] & MENVCFG_STCE) != 0 &&
+                            cpu->csr[STIMECMP] != ~0ull;
         if (mtip_on) {
             target = cpu->bus.clint.mtimecmp;
             have_timer = 1;
         }
         if (stip_on && cpu->csr[STIMECMP] < target) {
+            target = cpu->csr[STIMECMP];
+            have_timer = 1;
+        }
+        if (stip_deadline && cpu->csr[STIMECMP] < target) {
             target = cpu->csr[STIMECMP];
             have_timer = 1;
         }

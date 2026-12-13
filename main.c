@@ -232,6 +232,7 @@ int main(int argc, char **argv)
         /* Set up kernel trap vector: handle_exception at 0xffffffff80b88688
          * The kernel's primary CPU never calls .Lsetup_trap_vector in relocate_enable_mmu,
          * so we must set STVEC/SCRATCH here. With identity mapping, virtual=physical. */
+        cpu->csr[MENVCFG] |= (1ull << 0) | (1ull << 1);  /* STCE=1 (supervisor timer), ADUE=1 (allow dirty page updates) */
         cpu->csr[STVEC] = 0xffffffff80b88688ull;  /* handle_exception virtual addr */
         cpu->csr[SSCRATCH] = 0xffffffff8180e0c0ull;  /* INIT_TASK_VA = kernel mode for handle_exception */
         cpu->csr[STIMECMP] = cpu->bus.clint.mtime + 10000000;  /* 10ms delay */
@@ -285,7 +286,64 @@ int main(int argc, char **argv)
         fprintf(stderr, "[PATCH4] After: *0x800010bc = %08x\n", *patch4);
         fflush(stderr);
         
-         /* Patch 5: kernel idle WFI at 0xffffffff80b888bc (phys 0x80b888bc)
+        /* Patch 4b: NOP the jump at secondary_park (0xffffffff80001050 phys 0x80001050)
+         * The secondary_park has: wfi (16-bit) at 0x80001050, j .Lsecondary_park (16-bit) at 0x80001052
+         * NOP both with two C.NOPs (0x00010001) to fall through to .Lsetup_trap_vector -> _start_kernel */
+        uint32_t *patch4b = (uint32_t *)(cpu->bus.dram.mem + (0x80001050 - DRAM_BASE));
+        fprintf(stderr, "[PATCH4b] Before: *0x80001050 = %08x\n", *patch4b);
+        fflush(stderr);
+        *patch4b = 0x00010001;  /* Two C.NOPs: replace wfi+jump with NOP+NOP */
+        fprintf(stderr, "[PATCH4b] After: *0x80001050 = %08x (fall through to _start_kernel)\n", *patch4b);
+        fflush(stderr);
+        
+        /* Patch 4c: NOP the jump at relocated secondary_park (0xffffffff80201050 phys 0x80201050)
+         * Same fix for the relocated secondary_park */
+        uint32_t *patch4c = (uint32_t *)(cpu->bus.dram.mem + (0x80201050 - DRAM_BASE));
+        fprintf(stderr, "[PATCH4c] Before: *0x80201050 = %08x\n", *patch4c);
+        fflush(stderr);
+        *patch4c = 0x00010001;  /* Two C.NOPs */
+        fprintf(stderr, "[PATCH4c] After: *0x80201050 = %08x (fall through to _start_kernel)\n", *patch4c);
+        fflush(stderr);
+        
+        /* Patch 4d: NOP the instruction at pc=80201020 that writes STVEC=0xffffffff80001050
+         * This is in the loop that keeps resetting STVEC to secondary_park */
+        uint32_t *patch4d = (uint32_t *)(cpu->bus.dram.mem + (0x80201020 - DRAM_BASE));
+        fprintf(stderr, "[PATCH4d] Before: *0x80201020 = %08x\n", *patch4d);
+        fflush(stderr);
+        *patch4d = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH4d] After: *0x80201020 = %08x (NOP'd STVEC write)\n", *patch4d);
+        fflush(stderr);
+        
+        /* Patch 4e: NOP the instruction at pc=8020108e that writes STVEC=0x802010ba
+         * This is the other half of the loop that resets STVEC to relocated secondary_park */
+        uint32_t *patch4e = (uint32_t *)(cpu->bus.dram.mem + (0x8020108e - DRAM_BASE));
+        fprintf(stderr, "[PATCH4e] Before: *0x8020108e = %08x\n", *patch4e);
+        fflush(stderr);
+        *patch4e = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH4e] After: *0x8020108e = %08x (NOP'd STVEC write)\n", *patch4e);
+        fflush(stderr);
+        
+        /* Patch 4f: NOP the instruction at pc=80201134 that writes STVEC=0x802010ba
+         * This is another STVEC write to secondary_park */
+        uint32_t *patch4f = (uint32_t *)(cpu->bus.dram.mem + (0x80201134 - DRAM_BASE));
+        fprintf(stderr, "[PATCH4f] Before: *0x80201134 = %08x\n", *patch4f);
+        fflush(stderr);
+        *patch4f = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH4f] After: *0x80201134 = %08x (NOP'd STVEC write)\n", *patch4f);
+        fflush(stderr);
+        
+        /* Patch 4g: Replace busy-wait loop at 0x80201108 with NOP
+         * The kernel is stuck in a busy-wait calibration loop at 0x80201108.
+         * NOP the instruction so the kernel busy-waits instead of sleeping,
+         * allowing the timer interrupt to be handled when interrupts are enabled. */
+        uint32_t *patch4g = (uint32_t *)(cpu->bus.dram.mem + (0x80201108 - DRAM_BASE));
+        fprintf(stderr, "[PATCH4g] Before: *0x80201108 = %08x\n", *patch4g);
+        fflush(stderr);
+        *patch4g = 0x00000013;  /* NOP */
+        fprintf(stderr, "[PATCH4g] After: *0x80201108 = %08x (NOP'd busy-wait loop)\n", *patch4g);
+        fflush(stderr);
+        
+        /* Patch 5: kernel idle WFI at 0xffffffff80b888bc (phys 0x80b888bc)
           * NOP the WFI so kernel idle loop doesn't spin forever */
         uint32_t *patch5 = (uint32_t *)(cpu->bus.dram.mem + (0x80b888bc - DRAM_BASE));
         fprintf(stderr, "[PATCH5] Before: *0x80b888bc = %08x\n", *patch5);

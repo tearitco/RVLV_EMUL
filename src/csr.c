@@ -214,6 +214,20 @@ Trap csr_write(CPU *cpu, uint32_t addr, uint64_t value)
         fprintf(stderr, "[CSR_WRITE] STVEC = 0x%lx (pc=%lx)\n", value, cpu->pc);
         fflush(stderr);
     }
+    /* Prevent kernel from setting STVEC to secondary_park WFI loop */
+    if (addr == STVEC && (value == 0xffffffff80001050ull || value == 0xffffffff80201050ull || value == 0x802010baull)) {
+        fprintf(stderr, "[CSR_WRITE_FIX] Blocked STVEC write to secondary_park (value=0x%lx), using handle_exception instead\n", value);
+        fflush(stderr);
+        value = 0xffffffff80b88688ull;  /* handle_exception */
+    }
+    /* Clamp STIMECMP during calibration: if kernel writes a small value (< 1M),
+     * clamp it to 10M so the timer doesn't fire during calibration.
+     * The kernel will complete calibration and then set a proper timer value. */
+    if (addr == STIMECMP && value < 1000000) {
+        fprintf(stderr, "[CSR_WRITE_CLAMP] Clamping STIMECMP from %lu to 10000000\n", value);
+        fflush(stderr);
+        value = 10000000;
+    }
     csr_write_raw(cpu, addr, value);
     return trap_none();
 }

@@ -448,12 +448,12 @@ static int irq_enabled(CPU *cpu, uint64_t irqbit, int irq, bool for_wfi)
             return 0;
 
         /* Workaround: kernel timer_calibrate() runs with SIE=0 but expects
-         * MTIP (machine timer) for calibration. Allow MTIP through when calibrating.
-         * STIP should NOT be forced during calibration - kernel polls timer CSR directly. */
+         * timer interrupt. Allow STIP/MTIP through when calibrating
+         * (stimecmp or mtimecmp set to small value < 1M ticks). */
         int calibrating = (cpu->csr[STIMECMP] != ~0ULL && cpu->csr[STIMECMP] < 1000000);
         int mtimecmp_calibrating = (cpu->bus.clint.mtimecmp != ~0ULL && cpu->bus.clint.mtimecmp - cpu->bus.clint.mtime < 1000000);
-        int is_mtip = (irqbit == MIP_MTIP);
-        if ((calibrating || mtimecmp_calibrating) && is_mtip)
+        int is_timer = (irqbit == MIP_STIP || irqbit == MIP_MTIP);
+        if ((calibrating || mtimecmp_calibrating) && is_timer)
             return 1;
 
         if (!for_wfi && cpu->priv == PRIV_S && (cpu->csr[MSTATUS] & MSTATUS_SIE) == 0)
@@ -510,24 +510,32 @@ Trap check_interrupts(CPU *cpu, bool for_wfi)
     }
 
     uint64_t pending = cpu->csr[MIP] & cpu->csr[MIE];
-    /* Add delegated interrupts enabled via SIE (MSTATUS bit 1) */
-    if (cpu->csr[MSTATUS] & MSTATUS_SIE) {
-        uint64_t delegated = cpu->csr[MIP] & cpu->csr[MIDELEG];
-        /* Mask STIP for first 10M instructions (calibration + early boot).
-         * Kernel's interrupt descriptor for STIP not initialized until init_IRQ()
-         * which is called from start_kernel() after sched_init(). */
-        if (cpu->instret < 10000000)
-            delegated &= ~MIP_STIP;
-        pending |= delegated;
-    }
-
-    /* Workaround: kernel timer_calibrate() runs with SIE=0 but expects
-     * MTIP (machine timer) for calibration. Allow MTIP through during calibration. */
+    /* Workaround: kernel timer_calibrate() runs with MIE=0/SIE=0 but expects
+     * timer interrupt (STIP/MTIP) for calibration. Force timer interrupts into
+     * pending during calibration so they can wake WFI. */
     int calibrating = (cpu->csr[STIMECMP] != ~0ULL && cpu->csr[STIMECMP] < 1000000);
     int mtimecmp_calibrating = (cpu->bus.clint.mtimecmp != ~0ULL && cpu->bus.clint.mtimecmp - cpu->bus.clint.mtime < 1000000);
     if (calibrating || mtimecmp_calibrating) {
+        /* Force timer interrupts into pending during calibration, bypassing MIE/SIE */
         if (cpu->csr[MIP] & MIP_MTIP)
             pending |= MIP_MTIP;
+        if (cpu->csr[MIP] & MIP_STIP)
+            pending |= MIP_STIP;
+        /* Force-set STIP in MIP during calibration so it becomes pending */
+        if ((cpu->csr[MENVCFG] & MENVCFG_STCE) && (cpu->bus.clint.mtime >= cpu->csr[STIMECMP])) {
+            cpu->csr[MIP] |= MIP_STIP;
+        }
+        if (cpu->csr[MIP] & MIP_STIP)
+            pending |= MIP_STIP;
+    }
+    
+    /* Add delegated interrupts enabled via SIE (MSTATUS bit 1) */
+    if (cpu->csr[MSTATUS] & MSTATUS_SIE) {
+        uint64_t delegated = cpu->csr[MIP] & cpu->csr[MIDELEG];
+        /* Mask STIP for first 100k instructions (calibration + early boot). */
+        if (cpu->instret < 100000)
+            delegated &= ~MIP_STIP;
+        pending |= delegated;
     }
 
     if (pending == 0)
