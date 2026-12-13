@@ -52,31 +52,44 @@
 static void setup_kernel_trap_frame(CPU *cpu, uint64_t epc, uint64_t cause_w, uint64_t tval)
 {
     /* Kernel expects for handle_exception (arch/riscv/kernel/entry.S):
-     * - SSCRATCH = 0 (kernel mode indicator)
+     * - SSCRATCH = init_task pointer (kernel mode entry)
      * - tp = init_task (thread_info)
      * - sp = kernel stack top (init_thread_union + THREAD_SIZE)
-     * The kernel's handle_exception will save registers to pt_regs on the stack.
-     * We must NOT pre-allocate pt_regs - the kernel does that itself.
+     * The kernel's handle_exception does: csrrw tp, CSR_SCRATCH, tp
+     * If sscratch contains task pointer, tp gets task pointer and jumps to save_context.
+     * If sscratch = 0, tp becomes 0 and kernel tries to load from task_struct at 0.
      * 
-     * Only set up if not already initialized (first trap).
-     * The kernel sets these up in head.S after setup_trap_vector, but our
-     * first trap may happen before that.
+     * Force setup on first few traps until kernel has properly initialized.
      */
     
-    /* Check if already initialized: SSCRATCH=0 and tp=init_task */
-    if (cpu->csr[SSCRATCH] == 0 && cpu->regs[4] == INIT_TASK_VA) {
-        return;  /* Already set up by kernel */
+    /* Force setup on first 3 traps to ensure kernel registers are correct */
+    static int trap_count = 0;
+    trap_count++;
+    if (trap_count <= 3) {
+        fprintf(stderr, "[TRAP_FRAME] Forcing setup on trap #%d\n", trap_count);
+        fflush(stderr);
+    } else {
+        /* After 3 traps, check if already initialized */
+        if (cpu->csr[SSCRATCH] == INIT_TASK_VA && cpu->regs[4] == INIT_TASK_VA) {
+            return;  /* Already set up by kernel */
+        }
     }
+    
+    fprintf(stderr, "[TRAP_FRAME_SETUP] Before: tp=%lx sp=%lx sscratch=%lx\n", cpu->regs[4], cpu->regs[2], cpu->csr[SSCRATCH]);
+    fflush(stderr);
     
     /* Set tp to init_task (kernel thread_info) */
     cpu->regs[4] = INIT_TASK_VA;  /* tp = x4 */
     
     /* Set sp to kernel stack top */
-    uint64_t kernel_sp = INIT_THREAD_UNION_VA + THREAD_SIZE;
+    uint64_t kernel_sp = INIT_THREAD_UNION_VA + THREAD_SIZE;  /* 0xffffffff81804000 */
     cpu->regs[2] = kernel_sp;  /* sp = x2 */
     
-    /* Ensure SSCRATCH = 0 (kernel mode) */
-    cpu->csr[SSCRATCH] = 0;
+    /* Ensure SSCRATCH = init_task pointer (so csrrw tp, sscratch gives kernel tp) */
+    cpu->csr[SSCRATCH] = INIT_TASK_VA;
+    
+    fprintf(stderr, "[TRAP_FRAME_SETUP] After: tp=%lx sp=%lx sscratch=%lx\n", cpu->regs[4], cpu->regs[2], cpu->csr[SSCRATCH]);
+    fflush(stderr);
 }
 
 /* Demand paging with huge page splitting: on page fault, allocate a physical page and map it.

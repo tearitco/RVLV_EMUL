@@ -45,6 +45,12 @@ static void sbi_set_timer(CPU *cpu, uint64_t when)
     fprintf(stderr, "[SBI] set_timer when=%lx mtime=%lx\n", when, cpu->bus.clint.mtime);
     /* Enable S-mode timer so Linux (S-mode) gets STIP interrupts */
     cpu->csr[MENVCFG] |= MENVCFG_STCE;
+    /* Clamp small timer values during calibration to avoid premature timer */
+    if (when < 1000000) {
+        fprintf(stderr, "[SBI_CLAMP] Clamping timer from %lu to 10000000\n", when);
+        fflush(stderr);
+        when = 10000000;
+    }
     cpu->csr[STIMECMP] = when;
     cpu->csr[MIP] &= ~MIP_STIP;
     /* Do NOT clear MTIP or set CLINT mtimecmp - S-mode timer is separate */

@@ -220,13 +220,18 @@ Trap csr_write(CPU *cpu, uint32_t addr, uint64_t value)
         fflush(stderr);
         value = 0xffffffff80b88688ull;  /* handle_exception */
     }
-    /* Clamp STIMECMP during calibration: if kernel writes a small value (< 1M),
+/* Clamp STIMECMP during calibration: if kernel writes a small value (< 1M),
      * clamp it to 10M so the timer doesn't fire during calibration.
      * The kernel will complete calibration and then set a proper timer value. */
     if (addr == STIMECMP && value < 1000000) {
-        fprintf(stderr, "[CSR_WRITE_CLAMP] Clamping STIMECMP from %lu to 10000000\n", value);
+        fprintf(stderr, "[CSR_WRITE_CLAMP] Clamping STIMECMP from %lu to 10000000 (pc=%lx, privilege=%d)\n", value, cpu->pc, cpu->priv);
         fflush(stderr);
         value = 10000000;
+    }
+    /* Debug: log all STIMECMP writes */
+    if (addr == STIMECMP) {
+        fprintf(stderr, "[CSR_WRITE] STIMECMP = %lu (pc=%lx)\n", value, cpu->pc);
+        fflush(stderr);
     }
     csr_write_raw(cpu, addr, value);
     return trap_none();

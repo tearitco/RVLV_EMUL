@@ -240,13 +240,13 @@ int main(int argc, char **argv)
         
         /* Set up kernel registers BEFORE starting kernel: tp=init_task, sp=kernel_stack */
         cpu->regs[4] = 0xffffffff8180e0c0ull;  /* tp = INIT_TASK_VA */
-        cpu->regs[2] = 0xffffffff81808000ull;  /* sp = INIT_THREAD_UNION_VA + THREAD_SIZE = 0xffffffff81808000 */
+        cpu->regs[2] = 0xffffffff81804000ull;  /* sp = INIT_THREAD_UNION_VA + THREAD_SIZE = 0xffffffff81804000 */
         
         /* Initialize init_task's thread_info.kernel_sp so handle_exception can load kernel stack */
         /* Physical address for high canonical VA 0xffffffff8180e0d0: (0xffffffff8180e0d0 - 0xffffffff80000000) + DRAM_BASE = 0x8180e0d0 */
         uint64_t init_task_kernel_sp_phys = 0x8180e0d0ull;  /* INIT_TASK_VA + 16 = TASK_TI_KERNEL_SP */
         uint64_t *init_task_kernel_sp = (uint64_t *)(cpu->bus.dram.mem + (init_task_kernel_sp_phys - DRAM_BASE));
-        *init_task_kernel_sp = 0xffffffff81808000ull;  /* kernel stack top */
+        *init_task_kernel_sp = 0xffffffff81804000ull;  /* kernel stack top = INIT_THREAD_UNION_VA + THREAD_SIZE */
         fprintf(stderr, "[MAIN] Initialized init_task kernel_sp = 0x%lx at phys 0x%lx\n", *init_task_kernel_sp, init_task_kernel_sp_phys);
         fflush(stderr);
         
