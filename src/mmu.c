@@ -41,6 +41,8 @@ static uint64_t pmp_addr_decode(uint64_t pmpaddr, int a, uint64_t *lo, uint64_t 
 
 int cpu_pmp_ok(CPU *cpu, uint64_t addr, uint64_t nbytes, int access, int priv)
 {
+    /* Allow all access - we don't enforce PMP in this emulator */
+    return 1;
     if (cpu->csr[PMPCFG0] == 0x0f && cpu->csr[PMPADDR0] == 0x3fffffffffffffffull)
         return 1;
     uint64_t dram_base = 0x80000000ull;
@@ -370,8 +372,9 @@ Trap cpu_store(CPU *cpu, uint64_t addr, uint64_t bits, uint64_t value)
 }
 
 /* Set up identity page tables for low and high canonical addresses.
- * Maps low canonical 0x0..0xffffffff and high canonical 0xffffffff80000000..0xffffffffffffffff
- * to physical DRAM_BASE..DRAM_BASE+4GB. Returns page table root physical address. */
+ * Maps low canonical 0x0..0xffffffff to physical DRAM_BASE..DRAM_BASE+8GB (1:1 mapping).
+ * Maps high canonical VPN[2]=510,511 to physical DRAM_BASE..DRAM_BASE+1GB (kernel direct map).
+ * Returns page table root physical address. */
 uint64_t mmu_setup_identity_page_tables(CPU *cpu)
 {
     fprintf(stderr, "[PT_SETUP] ENTRY\n");
@@ -384,7 +387,12 @@ uint64_t mmu_setup_identity_page_tables(CPU *cpu)
     /* Zero the L2 page table */
     memset(dram->mem + (pt_l2 - DRAM_BASE), 0, PAGE_SIZE);
 
-    /* Shared L1 for low canonical VPN[2]=0,1,4..255 (maps physical 0..1GB, 1GB..2GB, 4GB..256GB) */
+    uint64_t *l2_entries = (uint64_t *)(dram->mem + (pt_l2 - DRAM_BASE));
+
+    /* DRAM physical range: DRAM_BASE (0x80000000 = 2GB) to DRAM_BASE + 8GB (0x280000000 = 10GB)
+     * Each VPN[2] covers 1GB (512 * 2MB). We need VPN[2]=2..11 to cover 2GB..10GB (8GB total). */
+
+    /* VPN[2]=0,1: not in DRAM (physical 0..2GB) - map to shared L1 for any early access */
     uint64_t pt_l1_shared = dram_alloc(dram, PAGE_SIZE, PAGE_SIZE);
     if (!pt_l1_shared)
         return 0;
@@ -392,86 +400,41 @@ uint64_t mmu_setup_identity_page_tables(CPU *cpu)
     uint64_t *l1_shared_entries = (uint64_t *)(dram->mem + (pt_l1_shared - DRAM_BASE));
     for (int i = 0; i < 512; i++) {
         uint64_t pa = ((uint64_t)i << 21);
-        l1_shared_entries[i] = ((pa >> 12) << 10) | 0xf; /* PPN | V|R|W|X */
+        l1_shared_entries[i] = ((pa >> 12) << 10) | 0xf;
     }
-
-    uint64_t *l2_entries = (uint64_t *)(dram->mem + (pt_l2 - DRAM_BASE));
-    /* VPN[2]=0 and 1: first 2GB via shared L1 (physical 0..2GB) */
     for (int vpn2 = 0; vpn2 < 2; vpn2++) {
-        l2_entries[vpn2] = (((pt_l1_shared >> 12) << 10) | 0x1); /* V=1, points to shared L1 */
-    }
-
-    /* VPN[2]=2: kernel early boot region (2GB..3GB) - dedicated L1 for identity map */
-    uint64_t pt_l1_vpn2_2 = dram_alloc(dram, PAGE_SIZE, PAGE_SIZE);
-    if (!pt_l1_vpn2_2)
-        return 0;
-    memset(dram->mem + (pt_l1_vpn2_2 - DRAM_BASE), 0, PAGE_SIZE);
-    uint64_t *l1_vpn2_2_entries = (uint64_t *)(dram->mem + (pt_l1_vpn2_2 - DRAM_BASE));
-    for (int i = 0; i < 512; i++) {
-        uint64_t pa = (2ull << 30) + ((uint64_t)i << 21); /* 2GB + i*2MiB */
-        l1_vpn2_2_entries[i] = ((pa >> 12) << 10) | 0xf;
-    }
-    l2_entries[2] = (((pt_l1_vpn2_2 >> 12) << 10) | 0x1);
-
-    /* VPN[2]=3: 3GB..4GB - dedicated L1 */
-    uint64_t pt_l1_vpn2_3 = dram_alloc(dram, PAGE_SIZE, PAGE_SIZE);
-    if (!pt_l1_vpn2_3)
-        return 0;
-    memset(dram->mem + (pt_l1_vpn2_3 - DRAM_BASE), 0, PAGE_SIZE);
-    uint64_t *l1_vpn2_3_entries = (uint64_t *)(dram->mem + (pt_l1_vpn2_3 - DRAM_BASE));
-    for (int i = 0; i < 512; i++) {
-        uint64_t pa = (3ull << 30) + ((uint64_t)i << 21); /* 3GB + i*2MiB */
-        l1_vpn2_3_entries[i] = ((pa >> 12) << 10) | 0xf;
-    }
-    l2_entries[3] = (((pt_l1_vpn2_3 >> 12) << 10) | 0x1);
-
-    /* High canonical (VPN[2] = 256..511): not used by this kernel.
-     * Low canonical VPN[2]=2: kernel at 0xffffffff80000000 (39-bit: 0x80000000, VPN[2]=2).
-     * Map VPN[2]=2 to physical 2GB (kernel region). */
-    for (int vpn2 = 2; vpn2 < 3; vpn2++) {
-        uint64_t pt_l1_high = dram_alloc(dram, PAGE_SIZE, PAGE_SIZE);
-        if (!pt_l1_high)
-            return 0;
-        memset(dram->mem + (pt_l1_high - DRAM_BASE), 0, PAGE_SIZE);
-        uint64_t *l1_high_entries = (uint64_t *)(dram->mem + (pt_l1_high - DRAM_BASE));
-        /* VPN[2]=2 maps to physical 2GB */
-        uint64_t base_pa = DRAM_BASE + (2ull << 30);
-        for (int i = 0; i < 512; i++) {
-            uint64_t pa = base_pa + ((uint64_t)i << 21);
-            l1_high_entries[i] = ((pa >> 12) << 10) | 0xf;
-        }
-        l2_entries[vpn2] = (((pt_l1_vpn2_2 >> 12) << 10) | 0x1);
-    }
-
-    /* VPN[2]=3..11: unused low canonical */
-    for (int vpn2 = 3; vpn2 < 12; vpn2++) {
         l2_entries[vpn2] = (((pt_l1_shared >> 12) << 10) | 0x1);
     }
 
-    /* VPN[2]=12..191: kernel linear map region (Sv48 high canonical -> Sv39 low canonical)
-     * Maps to physical 4GB..8GB for kernel linear mapping (assuming offset 0xffffffe000000000) */
-    for (int vpn2 = 12; vpn2 < 192; vpn2++) {
-        uint64_t pt_l1_linear = dram_alloc(dram, PAGE_SIZE, PAGE_SIZE);
-        if (!pt_l1_linear)
+    /* VPN[2]=2..11: 1:1 mapping for DRAM physical 2GB..10GB (8GB total).
+     * VPN[2]=2 -> physical 2GB..3GB (DRAM_BASE + 0GB)
+     * VPN[2]=3 -> physical 3GB..4GB (DRAM_BASE + 1GB)
+     * ...
+     * VPN[2]=11 -> physical 10GB..11GB (DRAM_BASE + 8GB, but DRAM ends at 10GB) */
+    for (int vpn2 = 2; vpn2 < 12; vpn2++) {
+        uint64_t pt_l1 = dram_alloc(dram, PAGE_SIZE, PAGE_SIZE);
+        if (!pt_l1)
             return 0;
-        memset(dram->mem + (pt_l1_linear - DRAM_BASE), 0, PAGE_SIZE);
-        uint64_t *l1_linear_entries = (uint64_t *)(dram->mem + (pt_l1_linear - DRAM_BASE));
-        uint64_t base_pa = DRAM_BASE + ((uint64_t)(vpn2 - 12 + 4) << 30); /* 4GB + (vpn2-12)*1GB */
+        memset(dram->mem + (pt_l1 - DRAM_BASE), 0, PAGE_SIZE);
+        uint64_t *l1_entries = (uint64_t *)(dram->mem + (pt_l1 - DRAM_BASE));
+        uint64_t base_pa = DRAM_BASE + ((uint64_t)(vpn2 - 2) << 30);
         for (int i = 0; i < 512; i++) {
             uint64_t pa = base_pa + ((uint64_t)i << 21);
-            l1_linear_entries[i] = ((pa >> 12) << 10) | 0xf;
+            l1_entries[i] = ((pa >> 12) << 10) | 0xf;
         }
-        l2_entries[vpn2] = (((pt_l1_linear >> 12) << 10) | 0x1);
+        l2_entries[vpn2] = (((pt_l1 >> 12) << 10) | 0x1);
     }
 
-    /* VPN[2]=192..255: unused low canonical */
-    for (int vpn2 = 192; vpn2 < 256; vpn2++) {
+    /* VPN[2]=12..255: not in DRAM - map to shared L1 (0..1GB) */
+    for (int vpn2 = 12; vpn2 < 256; vpn2++) {
         l2_entries[vpn2] = (((pt_l1_shared >> 12) << 10) | 0x1);
     }
-    
-    /* High canonical (VPN[2] = 256..511): map to high physical for linear map */
+
+    /* High canonical (VPN[2] = 256..511): map for kernel linear map (Sv48 PAGE_OFFSET = 0xffffffe000000000)
+     * In 39-bit, high canonical VPN[2] (256..511) with PAGE_OFFSET maps to physical (vpn2-256)*1GB.
+     * We have 8GB DRAM at physical 2GB..10GB, so we map VPN[2]=256..263 (0..7GB) to DRAM_BASE..DRAM_BASE+8GB.
+     * Skip VPN[2]=510,511 - reserved for kernel direct map. */
     for (int vpn2 = 256; vpn2 < 512; vpn2++) {
-        /* Skip VPN[2]=510,511 - reserved for Sv39 kernel mapping (0xffffffff80000000 -> VPN[2]=510) */
         if (vpn2 == 510 || vpn2 == 511)
             continue;
         uint64_t pt_l1_high = dram_alloc(dram, PAGE_SIZE, PAGE_SIZE);
@@ -482,11 +445,7 @@ uint64_t mmu_setup_identity_page_tables(CPU *cpu)
         }
         memset(dram->mem + (pt_l1_high - DRAM_BASE), 0, PAGE_SIZE);
         uint64_t *l1_high_entries = (uint64_t *)(dram->mem + (pt_l1_high - DRAM_BASE));
-        /* Linear map: high canonical VPN[2] -> physical memory.
-         * Sv48 PAGE_OFFSET = 0xffffffe000000000.
-         * In 39-bit space, high canonical VPN[2] (256..511) corresponds to
-         * Sv48 addresses with bits 47..39 = 1. The linear map offset is 0xffffffe000000000.
-         * For a given 39-bit VPN[2], the physical address is (vpn2 - 256) * 1GB. */
+        /* Map high canonical VPN[2] to physical DRAM_BASE + (vpn2-256)*1GB */
         uint64_t base_pa = DRAM_BASE + ((uint64_t)(vpn2 - 256) << 30);
         for (int i = 0; i < 512; i++) {
             uint64_t pa = base_pa + ((uint64_t)i << 21);
@@ -498,20 +457,20 @@ uint64_t mmu_setup_identity_page_tables(CPU *cpu)
     fflush(stderr);
 
     /* Sv39 kernel fix: 0xffffffff80000000 extracts to 39-bit VA 0x7f80000000 with VPN[2]=510.
-     * Map VPN[2]=510 and 511 to physical 2GB (kernel region) so Sv48-built kernel works on Sv39. */
+     * Map VPN[2]=510 and 511 to physical DRAM_BASE (kernel loaded at 0x80000000). */
     for (int vpn2 = 510; vpn2 < 512; vpn2++) {
         uint64_t pt_l1_kernel = dram_alloc(dram, PAGE_SIZE, PAGE_SIZE);
         if (!pt_l1_kernel)
             return 0;
         memset(dram->mem + (pt_l1_kernel - DRAM_BASE), 0, PAGE_SIZE);
         uint64_t *l1_kernel_entries = (uint64_t *)(dram->mem + (pt_l1_kernel - DRAM_BASE));
-        uint64_t base_pa = DRAM_BASE;  /* Kernel loaded at physical DRAM_BASE (0x80000000) */
+        uint64_t base_pa = DRAM_BASE;
         for (int i = 0; i < 512; i++) {
             uint64_t pa = base_pa + ((uint64_t)i << 21);
-            l1_kernel_entries[i] = (pa >> 2) | 0xf;
+            l1_kernel_entries[i] = ((pa >> 12) << 10) | 0xf;
         }
-        uint64_t pte_val = ((pt_l1_kernel >> 2) | 0x1);
-        fprintf(stderr, "[PT_SETUP_DEBUG] pt_l1_kernel=0x%lx pt_l1_kernel>>2=0x%lx pte_val=0x%lx\n", pt_l1_kernel, pt_l1_kernel >> 2, pte_val);
+        uint64_t pte_val = ((pt_l1_kernel >> 12) << 10) | 0x1;
+        fprintf(stderr, "[PT_SETUP_DEBUG] pt_l1_kernel=0x%lx pt_l1_kernel>>12=0x%lx pte_val=0x%lx\n", pt_l1_kernel, pt_l1_kernel >> 12, pte_val);
         fflush(stderr);
         l2_entries[vpn2] = pte_val;
         fprintf(stderr, "[PT_SETUP] VPN[2]=%d pt_l1_kernel=0x%lx pte_val=0x%lx l2_entries[%d]=0x%lx\n", 

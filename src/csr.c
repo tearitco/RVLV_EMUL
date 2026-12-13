@@ -108,9 +108,15 @@ void csr_write_raw(CPU *cpu, uint32_t addr, uint64_t value)
         cpu->csr[MSTATUS] = mstatus_legal(cpu->csr[MSTATUS] | MSTATUS_FS_DIRTY);
         break;
     case SATP: {
-        /* Allow kernel to write its own page table pointer.
-         * The kernel sets up its own page tables (trampoline_pg_dir, swapper_pg_dir)
-         * during boot and writes SATP to activate them. Trust the kernel. */
+        /* Block kernel SATP writes - we manage page tables ourselves.
+         * The kernel tries to install its own page tables (trampoline_pg_dir, swapper_pg_dir)
+         * but we use our own identity-mapped page tables that cover all DRAM. */
+        if (cpu->priv == PRIV_S) {
+            fprintf(stderr, "[CSR] Blocked S-mode SATP write to %lx, keeping emulator SATP=%lx\n", value, cpu->csr[SATP]);
+            fflush(stderr);
+            break;
+        }
+        /* Allow M-mode SATP writes (e.g., for OpenSBI) if PT in DRAM range */
         uint64_t ppn = value & 0xFFFFFFFFFFFFFull;
         uint64_t pt_addr = ppn << 12;
         if (pt_addr >= DRAM_BASE && pt_addr < DRAM_BASE + cpu->bus.dram.size) {
@@ -207,12 +213,6 @@ Trap csr_write(CPU *cpu, uint32_t addr, uint64_t value)
     if (addr == STVEC) {
         fprintf(stderr, "[CSR_WRITE] STVEC = 0x%lx (pc=%lx)\n", value, cpu->pc);
         fflush(stderr);
-    }
-    /* Prevent kernel from setting STVEC to secondary_park WFI loop */
-    if (addr == STVEC && (value == 0xffffffff80001050ull || value == 0xffffffff800010bcull)) {
-        fprintf(stderr, "[CSR_WRITE_FIX] Blocked STVEC write to secondary_park (value=0x%lx), using handle_exception instead\n", value);
-        fflush(stderr);
-        value = 0xffffffff80b88688ull;  /* handle_exception */
     }
     csr_write_raw(cpu, addr, value);
     return trap_none();

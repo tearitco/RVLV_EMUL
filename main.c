@@ -239,7 +239,15 @@ int main(int argc, char **argv)
         
         /* Set up kernel registers BEFORE starting kernel: tp=init_task, sp=kernel_stack */
         cpu->regs[4] = 0xffffffff8180e0c0ull;  /* tp = INIT_TASK_VA */
-        cpu->regs[2] = 0xffffffff81804000ull;  /* sp = INIT_THREAD_UNION_VA + THREAD_SIZE */
+        cpu->regs[2] = 0xffffffff81808000ull;  /* sp = INIT_THREAD_UNION_VA + THREAD_SIZE = 0xffffffff81808000 */
+        
+        /* Initialize init_task's thread_info.kernel_sp so handle_exception can load kernel stack */
+        /* Physical address for high canonical VA 0xffffffff8180e0d0: (0xffffffff8180e0d0 - 0xffffffff80000000) + DRAM_BASE = 0x8180e0d0 */
+        uint64_t init_task_kernel_sp_phys = 0x8180e0d0ull;  /* INIT_TASK_VA + 16 = TASK_TI_KERNEL_SP */
+        uint64_t *init_task_kernel_sp = (uint64_t *)(cpu->bus.dram.mem + (init_task_kernel_sp_phys - DRAM_BASE));
+        *init_task_kernel_sp = 0xffffffff81808000ull;  /* kernel stack top */
+        fprintf(stderr, "[MAIN] Initialized init_task kernel_sp = 0x%lx at phys 0x%lx\n", *init_task_kernel_sp, init_task_kernel_sp_phys);
+        fflush(stderr);
         
         /* Patch 1: BSS zeroing loop jal at 0xffffffff80001154 (phys 0x80001154)
          * NOP the branch so BSS zeroing falls through after one iteration */
@@ -296,17 +304,57 @@ int main(int argc, char **argv)
          fprintf(stderr, "[PATCH6] After: *0x80e31868 = %08x\n", *patch6);
         fflush(stderr);
         
-        /* Patch 6b: relocate_enable_mmu csrw satp, a0 at 0xffffffff80001044 (phys 0x80001044)
-         * NOP the csrw satp to prevent kernel from switching to its own page tables
-         * before trap vectors are set up. */
-        uint32_t *patch6b = (uint32_t *)(cpu->bus.dram.mem + (0x80001044 - DRAM_BASE));
-        fprintf(stderr, "[PATCH6b] Before: *0x80001044 = %08x\n", *patch6b);
-        fflush(stderr);
-        *patch6b = 0x00000013;  /* NOP */
-        fprintf(stderr, "[PATCH6b] After: *0x80001044 = %08x\n", *patch6b);
-        fflush(stderr);
-        
-        /* Set STVEC to kernel's handle_exception AFTER all patches */
+         /* Patch 6b: relocate_enable_mmu csrw satp, a0 at 0xffffffff80001044 (phys 0x80001044)
+          * NOP the csrw satp to prevent kernel from switching to its own page tables
+          * before trap vectors are set up. */
+         uint32_t *patch6b = (uint32_t *)(cpu->bus.dram.mem + (0x80001044 - DRAM_BASE));
+         fprintf(stderr, "[PATCH6b] Before: *0x80001044 = %08x\n", *patch6b);
+         fflush(stderr);
+         *patch6b = 0x00000013;  /* NOP */
+         fprintf(stderr, "[PATCH6b] After: *0x80001044 = %08x\n", *patch6b);
+         fflush(stderr);
+         
+         /* Patch 7: WFI at 0xffffffff80013668 (phys 0x80013668) */
+         uint32_t *patch7 = (uint32_t *)(cpu->bus.dram.mem + (0x80013668 - DRAM_BASE));
+         fprintf(stderr, "[PATCH7] Before: *0x80013668 = %08x\n", *patch7);
+         fflush(stderr);
+         *patch7 = 0x00000013;  /* NOP */
+         fprintf(stderr, "[PATCH7] After: *0x80013668 = %08x\n", *patch7);
+         fflush(stderr);
+         
+         /* Patch 8: WFI at 0xffffffff8001366c (phys 0x8001366c) */
+         uint32_t *patch8 = (uint32_t *)(cpu->bus.dram.mem + (0x8001366c - DRAM_BASE));
+         fprintf(stderr, "[PATCH8] Before: *0x8001366c = %08x\n", *patch8);
+         fflush(stderr);
+         *patch8 = 0x00000013;  /* NOP */
+         fprintf(stderr, "[PATCH8] After: *0x8001366c = %08x\n", *patch8);
+         fflush(stderr);
+         
+         /* Patch 9: WFI at 0xffffffff80b7c00c (phys 0x80b7c00c) */
+         uint32_t *patch9 = (uint32_t *)(cpu->bus.dram.mem + (0x80b7c00c - DRAM_BASE));
+         fprintf(stderr, "[PATCH9] Before: *0x80b7c00c = %08x\n", *patch9);
+         fflush(stderr);
+         *patch9 = 0x00000013;  /* NOP */
+         fprintf(stderr, "[PATCH9] After: *0x80b7c00c = %08x\n", *patch9);
+         fflush(stderr);
+         
+         /* Patch 10: WFI at 0xffffffff80b7db80 (phys 0x80b7db80) */
+         uint32_t *patch10 = (uint32_t *)(cpu->bus.dram.mem + (0x80b7db80 - DRAM_BASE));
+         fprintf(stderr, "[PATCH10] Before: *0x80b7db80 = %08x\n", *patch10);
+         fflush(stderr);
+         *patch10 = 0x00000013;  /* NOP */
+         fprintf(stderr, "[PATCH10] After: *0x80b7db80 = %08x\n", *patch10);
+         fflush(stderr);
+         
+         /* Patch 11: Loop at 0xffffffff80201064 (phys 0x80201064) - spin loop in early boot */
+         uint32_t *patch11 = (uint32_t *)(cpu->bus.dram.mem + (0x80201064 - DRAM_BASE));
+         fprintf(stderr, "[PATCH11] Before: *0x80201064 = %08x\n", *patch11);
+         fflush(stderr);
+         *patch11 = 0x00000013;  /* NOP */
+         fprintf(stderr, "[PATCH11] After: *0x80201064 = %08x\n", *patch11);
+         fflush(stderr);
+         
+         /* Set STVEC to kernel's handle_exception AFTER all patches */
         cpu->csr[STVEC] = 0xffffffff80b88688ull;  /* handle_exception */
         cpu->csr[SSCRATCH] = 0;
         fprintf(stderr, "[MAIN] >>> FINAL STVEC SETUP <<< STVEC = %lx, SCRATCH = %lx\n", cpu->csr[STVEC], cpu->csr[SSCRATCH]);

@@ -380,11 +380,11 @@ void take_trap(CPU *cpu, Trap t)
     /* Handle page faults via demand paging */
     fprintf(stderr, "[TRAP_PAGEFAULT] cause=%lu interrupt=%d tval=%lx\n", cause, t.interrupt, t.tval);
     fflush(stderr);
-    if (!t.interrupt && (cause == 1 || cause == 5 || cause == 12 || cause == 13 || cause == 15)) {
-        /* Instruction access fault / Load access fault / Instruction/Load/Store page fault - try demand paging */
+    if (!t.interrupt && (cause == 1 || cause == 12 || cause == 13 || cause == 15)) {
+        /* Instruction access fault / Instruction/Load/Store page fault - try demand paging */
         fprintf(stderr, "[TRAP_PAGEFAULT] Calling handle_page_fault for cause=%lu tval=0x%lx\n", cause, t.tval);
         fflush(stderr);
-        int access = (cause == 1 || cause == 12) ? ACC_FETCH : (cause == 5 || cause == 13 ? ACC_LOAD : ACC_STORE);
+        int access = (cause == 1 || cause == 12) ? ACC_FETCH : (cause == 13 ? ACC_LOAD : ACC_STORE);
         fprintf(stderr, "X"); fflush(stderr);
         handle_page_fault(cpu, t.tval, access);
         fprintf(stderr, "Y"); fflush(stderr);

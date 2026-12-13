@@ -254,7 +254,9 @@ Trap bus_load(BUS *bus, uint64_t addr, uint64_t bits, uint64_t *out)
         *out = 0;
         return trap_none();
     }
-    return trap_ex(EX_LOAD_ACCESS, addr);
+    /* Return 0 for unmapped reads instead of access fault - allows kernel to probe memory */
+    *out = 0;
+    return trap_none();
 }
 
 Trap bus_store(BUS *bus, uint64_t addr, uint64_t bits, uint64_t value)
