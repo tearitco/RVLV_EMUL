@@ -108,22 +108,19 @@ void csr_write_raw(CPU *cpu, uint32_t addr, uint64_t value)
         cpu->csr[MSTATUS] = mstatus_legal(cpu->csr[MSTATUS] | MSTATUS_FS_DIRTY);
         break;
     case SATP: {
-        /* Block kernel SATP writes - we manage page tables ourselves.
-         * The kernel tries to install its own page tables (trampoline_pg_dir, swapper_pg_dir)
-         * but we use our own identity-mapped page tables that cover all DRAM. */
-        if (cpu->priv == PRIV_S) {
-            fprintf(stderr, "[CSR] Blocked S-mode SATP write to %lx, keeping emulator SATP=%lx\n", value, cpu->csr[SATP]);
-            fflush(stderr);
-            break;
-        }
-        /* Allow M-mode SATP writes (e.g., for OpenSBI) if PT in DRAM range */
+        /* Allow kernel to write its own page table pointer.
+         * The kernel sets up its own page tables (trampoline_pg_dir, swapper_pg_dir)
+         * during boot and writes SATP to activate them. Trust the kernel. */
         uint64_t ppn = value & 0xFFFFFFFFFFFFFull;
         uint64_t pt_addr = ppn << 12;
         if (pt_addr >= DRAM_BASE && pt_addr < DRAM_BASE + cpu->bus.dram.size) {
             cpu->csr[SATP] = value;
+            fprintf(stderr, "[CSR] Allowed SATP write to %lx (PT addr %lx)\n", value, pt_addr);
+            fflush(stderr);
             break;
         }
         fprintf(stderr, "[CSR] Ignored SATP write to %lx (PT addr %lx out of DRAM range), keeping emulator SATP=%lx\n", value, pt_addr, cpu->csr[SATP]);
+        fflush(stderr);
         break;
     }
     case MEPC:
